@@ -1,13 +1,16 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
-import Login from "../pages/Login";
-import Register from "../pages/Register";
-import Dashboard from "../pages/Dashboard";
-import AddEndpoint from "../pages/AddEndpoint";
-import BulkImport from "../pages/BulkImport";
-import Incidents from "../pages/Incidents";
-import PublicStatus from "../pages/PublicStatus";
-import EndpointDetails from "../pages/EndpointDetails";
+const Login = lazy(() => import("../pages/Login"));
+const Register = lazy(() => import("../pages/Register"));
+const Dashboard = lazy(() => import("../pages/Dashboard"));
+const AddEndpoint = lazy(() => import("../pages/AddEndpoint"));
+const BulkImport = lazy(() => import("../pages/BulkImport"));
+const Incidents = lazy(() => import("../pages/Incidents"));
+const PublicStatus = lazy(() => import("../pages/PublicStatus"));
+const EndpointDetails = lazy(() => import("../pages/EndpointDetails"));
+const MonitoringLogs = lazy(() => import("../pages/MonitoringLogs"));
+const Settings = lazy(() => import("../pages/Settings"));
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem("token");
@@ -33,6 +36,7 @@ function App() {
   const token = localStorage.getItem("token");
 
   return (
+    <Suspense fallback={<div className="loading-line">Loading PulseAPI…</div>}>
     <Routes>
       <Route
         path="/"
@@ -100,6 +104,24 @@ function App() {
       />
 
       <Route
+        path="/logs"
+        element={
+          <ProtectedRoute>
+            <MonitoringLogs />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/settings"
+        element={
+          <ProtectedRoute>
+            <Settings />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
         path="/endpoint/:id"
         element={
           <ProtectedRoute>
@@ -121,6 +143,7 @@ function App() {
         }
       />
     </Routes>
+    </Suspense>
   );
 }
 

@@ -1,231 +1,158 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
-  LineChart,
+  CartesianGrid,
   Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  CartesianGrid,
 } from "recharts";
 
 import Navbar from "../components/Navbar";
+import Icon from "../components/Icon";
+import StatusBadge from "../components/StatusBadge";
 import API from "../services/api";
 
 function EndpointDetails() {
   const { id } = useParams();
-
   const [endpoint, setEndpoint] = useState(null);
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [checking, setChecking] = useState(false);
 
-  const fetchEndpointDetails = async () => {
+  const fetchEndpointDetails = useCallback(async () => {
     try {
-      const endpointResponse = await API.get(`/endpoints/${id}`);
-      const logsResponse = await API.get(`/endpoints/${id}/logs`);
-
+      const [endpointResponse, logsResponse] = await Promise.all([
+        API.get(`/endpoints/${id}`),
+        API.get(`/endpoints/${id}/logs`),
+      ]);
       setEndpoint(endpointResponse.data);
       setLogs(logsResponse.data);
-    } catch (error) {
-      console.log("Failed to fetch endpoint details", error);
+      setError("");
+    } catch (requestError) {
+      console.error("Failed to fetch endpoint details:", requestError);
+      setError(requestError.response?.data?.message || "Endpoint details could not be loaded.");
     } finally {
       setLoading(false);
     }
-  };
+  }, [id]);
+
+  useEffect(() => {
+    let active = true;
+    const loadEndpoint = async () => {
+      try {
+        const [endpointResponse, logsResponse] = await Promise.all([
+          API.get(`/endpoints/${id}`),
+          API.get(`/endpoints/${id}/logs`),
+        ]);
+        if (active) {
+          setEndpoint(endpointResponse.data);
+          setLogs(logsResponse.data);
+          setError("");
+        }
+      } catch (requestError) {
+        console.error("Failed to fetch endpoint details:", requestError);
+        if (active) setError(requestError.response?.data?.message || "Endpoint details could not be loaded.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    loadEndpoint();
+    return () => { active = false; };
+  }, [id]);
 
   const checkNow = async () => {
+    setChecking(true);
+    setError("");
     try {
-      await API.post(`/endpoints/${id}/check-now`);
-      fetchEndpointDetails();
-    } catch (error) {
-      console.log("Failed to check endpoint", error);
-      alert("Failed to check endpoint");
+      const response = await API.post(`/endpoints/${id}/check-now`);
+      setEndpoint(response.data.endpoint);
+      const logResponse = await API.get(`/endpoints/${id}/logs`);
+      setLogs(logResponse.data);
+    } catch (requestError) {
+      console.error("Failed to check endpoint:", requestError);
+      setError(requestError.response?.data?.message || "The endpoint check failed.");
+    } finally {
+      setChecking(false);
     }
   };
 
-  useEffect(() => {
-    fetchEndpointDetails();
-  }, [id]);
-
-  const formatDate = (dateValue) => {
-    if (!dateValue) return "-";
-    return new Date(dateValue).toLocaleString();
-  };
-
-  const chartData = useMemo(() => {
-    return [...logs]
-      .reverse()
-      .slice(-30)
-      .map((log) => ({
-        time: new Date(log.checked_at).toLocaleTimeString(),
-        responseTime: log.response_time || 0,
-        status: log.status,
-      }));
-  }, [logs]);
+  const chartData = useMemo(() => [...logs].reverse().map((log) => ({
+    time: log.checked_at ? new Date(log.checked_at).toLocaleString() : "—",
+    responseTime: log.response_time == null ? null : Number(log.response_time),
+  })), [logs]);
+  const formatDate = (dateValue) => dateValue ? new Date(dateValue).toLocaleString() : "—";
 
   if (loading) {
-    return (
-      <div>
-        <Navbar />
-        <main className="dashboard">
-          <p>Loading endpoint details...</p>
-        </main>
-      </div>
-    );
+    return <Navbar title="API details"><main className="page-content"><div className="loading-line">Loading endpoint details…</div></main></Navbar>;
   }
 
   if (!endpoint) {
     return (
-      <div>
-        <Navbar />
-        <main className="dashboard">
-          <div className="empty-box">
-            <h3>Endpoint not found</h3>
-            <Link to="/dashboard" className="add-btn">
-              Back to Dashboard
-            </Link>
-          </div>
+      <Navbar title="API details">
+        <main className="page-content">
+          <div className="page-heading"><div><h1>Endpoint unavailable</h1><p>{error || "This endpoint could not be found."}</p></div><Link to="/dashboard#endpoints" className="button button-secondary">Back to APIs</Link></div>
+          {error && <div className="inline-alert" role="alert">{error}<button onClick={fetchEndpointDetails}>Try again</button></div>}
         </main>
-      </div>
+      </Navbar>
     );
   }
 
   return (
-    <div>
-      <Navbar />
-
-      <main className="dashboard">
-        <div className="dashboard-header">
+    <Navbar title={endpoint.name} eyebrow="Monitored APIs">
+      <main className="page-content">
+        <div className="page-heading">
           <div>
+            <div className="breadcrumb"><Link to="/dashboard">Workspace</Link><Icon name="chevron" size={13} /><Link to="/dashboard#endpoints">Monitored APIs</Link><Icon name="chevron" size={13} /><strong>Details</strong></div>
             <h1>{endpoint.name}</h1>
-            <p>{endpoint.url}</p>
+            <p className="endpoint-url-line">{endpoint.method} · {endpoint.url}</p>
           </div>
-
-          <button className="add-btn" onClick={checkNow}>
-            Check Now
-          </button>
+          <button className="button button-primary" onClick={checkNow} disabled={checking}><Icon name="activity" size={15} />{checking ? "Checking…" : "Check now"}</button>
         </div>
+        {error && <div className="inline-alert" role="alert"><Icon name="incident" size={16} />{error}<button onClick={fetchEndpointDetails}>Try again</button></div>}
 
-        <div className="stats-grid">
-          <div className="stat-card">
-            <h3>
-              <span
-                className={
-                  endpoint.status === "UP"
-                    ? "status-up"
-                    : endpoint.status === "DOWN"
-                      ? "status-down"
-                      : "status-unknown"
-                }
-              >
-                {endpoint.status}
-              </span>
-            </h3>
-            <p>Current Status</p>
-          </div>
+        <section className="details-meta-grid">
+          <article className="details-meta-card"><span>Current status</span><strong><StatusBadge status={endpoint.status} /></strong></article>
+          <article className="details-meta-card"><span>Latest response</span><strong>{endpoint.response_time == null ? "—" : `${endpoint.response_time} ms`}</strong></article>
+          <article className="details-meta-card"><span>Recorded uptime</span><strong>{endpoint.uptime_percentage == null ? "—" : `${endpoint.uptime_percentage}%`}</strong></article>
+          <article className="details-meta-card"><span>Category</span><strong>{endpoint.category || "General"}</strong></article>
+        </section>
 
-          <div className="stat-card">
-            <h3>{endpoint.response_time || 0} ms</h3>
-            <p>Latest Response Time</p>
-          </div>
-
-          <div className="stat-card">
-            <h3>{endpoint.uptime_percentage || 100}%</h3>
-            <p>Uptime</p>
-          </div>
-
-          <div className="stat-card">
-            <h3>{endpoint.method}</h3>
-            <p>Method</p>
-          </div>
-        </div>
-
-        <div className="details-info-card">
-          <div>
-            <strong>Category</strong>
-            <p>{endpoint.category || "General"}</p>
-          </div>
-
-          <div>
-            <strong>Last Checked</strong>
-            <p>{formatDate(endpoint.last_checked_at)}</p>
-          </div>
-
-          <div>
-            <strong>Created At</strong>
-            <p>{formatDate(endpoint.created_at)}</p>
-          </div>
-        </div>
-
-        <div className="chart-card">
-          <h2>Response Time Chart</h2>
-
-          {chartData.length === 0 ? (
-            <p>No response time data available yet.</p>
-          ) : (
-            <div className="chart-box">
-              <ResponsiveContainer width="100%" height={300}>
-                <LineChart data={chartData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                  <XAxis dataKey="time" stroke="#6b7280" />
-                  <YAxis stroke="#6b7280" />
-                  <Tooltip />
-                  <Line
-                    type="monotone"
-                    dataKey="responseTime"
-                    stroke="#2563eb"
-                    strokeWidth={3}
-                    dot={{ fill: "#2563eb", strokeWidth: 2, r: 4 }}
-                    activeDot={{ r: 7, fill: "#1d4ed8" }}
-                  />
+        <section className="panel details-panel">
+          <div className="panel-heading"><div><h2>Response time history</h2><p>Recorded monitoring checks for this endpoint</p></div><span className="panel-live"><Icon name="clock" size={13} /> {logs.length} checks</span></div>
+          {chartData.length ? (
+            <div className="details-chart">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} initialDimension={{ width: 700, height: 275 }}>
+                <LineChart data={chartData} margin={{ top: 12, right: 12, bottom: 4, left: -12 }}>
+                  <CartesianGrid stroke="var(--border-subtle)" strokeDasharray="4 5" vertical={false} />
+                  <XAxis dataKey="time" tickFormatter={(value) => value === "—" ? value : new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} axisLine={false} tickLine={false} tick={{ fill: "var(--text-muted)", fontSize: 9 }} minTickGap={35} />
+                  <YAxis axisLine={false} tickLine={false} tick={{ fill: "var(--text-muted)", fontSize: 9 }} />
+                  <Tooltip labelFormatter={(value) => value} formatter={(value) => [`${value} ms`, "Response time"]} contentStyle={{ background: "var(--surface-raised)", border: "1px solid var(--border)", borderRadius: 9, color: "var(--text-primary)" }} />
+                  <Line type="monotone" dataKey="responseTime" stroke="#8298ff" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: "#8298ff" }} connectNulls />
                 </LineChart>
               </ResponsiveContainer>
             </div>
-          )}
-        </div>
+          ) : <div className="chart-empty">Response time history will appear after the first monitoring check.</div>}
+        </section>
 
-        <div className="table-card">
-          <h2>API Logs</h2>
-
-          {logs.length === 0 ? (
-            <p>No logs available yet.</p>
-          ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Checked At</th>
-                  <th>Status</th>
-                  <th>Status Code</th>
-                  <th>Response Time</th>
-                  <th>Error Message</th>
-                </tr>
-              </thead>
-
+        <section className="panel logs-table">
+          <div className="panel-heading"><div><h2>Monitoring log</h2><p>Up to 100 most recent checks</p></div></div>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr><th>Checked at</th><th>Status</th><th>HTTP code</th><th>Response time</th><th>Error detail</th></tr></thead>
               <tbody>
-                {logs.map((log) => (
-                  <tr key={log.id}>
-                    <td>{formatDate(log.checked_at)}</td>
-                    <td>
-                      <span
-                        className={
-                          log.status === "UP" ? "status-up" : "status-down"
-                        }
-                      >
-                        {log.status}
-                      </span>
-                    </td>
-                    <td>{log.status_code || "-"}</td>
-                    <td>{log.response_time || 0} ms</td>
-                    <td>{log.error_message || "-"}</td>
-                  </tr>
-                ))}
+                {logs.map((log) => <tr key={log.id}><td>{formatDate(log.checked_at)}</td><td><StatusBadge status={log.status} /></td><td>{log.status_code ?? "—"}</td><td>{log.response_time == null ? "—" : `${log.response_time} ms`}</td><td className={log.error_message ? "error-text" : "muted-cell"}>{log.error_message || "—"}</td></tr>)}
+                {!logs.length && <tr><td colSpan="5"><div className="table-empty"><span className="empty-icon"><Icon name="activity" size={19} /></span><strong>No checks recorded yet</strong><span>Run a check to begin collecting monitoring history.</span></div></td></tr>}
               </tbody>
             </table>
-          )}
-        </div>
+          </div>
+          <div className="form-meta"><span>Created {formatDate(endpoint.created_at)}</span><span>Last checked {formatDate(endpoint.last_checked_at)}</span></div>
+        </section>
       </main>
-    </div>
+    </Navbar>
   );
 }
 

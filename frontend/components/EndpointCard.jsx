@@ -1,69 +1,29 @@
 import { Link } from "react-router-dom";
+import Icon from "./Icon";
+import StatusBadge from "./StatusBadge";
 
-function EndpointCard({ endpoint, onDelete, onCheckNow }) {
-  const formatDate = (dateValue) => {
-    if (!dateValue) return "Not checked yet";
-
-    return new Date(dateValue).toLocaleString();
-  };
-
+function EndpointCard({ endpoint, onDelete, onCheckNow, checking = false }) {
   return (
-    <div className="endpoint-card">
-      <div className="endpoint-header">
-        <h3>{endpoint.name}</h3>
-
-        <span
-          className={
-            endpoint.status === "UP"
-              ? "status-up"
-              : endpoint.status === "DOWN"
-              ? "status-down"
-              : "status-unknown"
-          }
-        >
-          {endpoint.status}
-        </span>
-      </div>
-
-      <p className="category-badge">{endpoint.category || "General"}</p>
-
-      <p className="url">{endpoint.url}</p>
-
-      <div className="endpoint-stats">
+    <article className="panel endpoint-card-premium">
+      <div className="endpoint-card-title">
         <div>
-          <strong>{endpoint.method}</strong>
-          <span>Method</span>
+          <h3>{endpoint.name}</h3>
+          <p>{endpoint.method} · {endpoint.url}</p>
         </div>
-
-        <div>
-          <strong>{endpoint.response_time || 0} ms</strong>
-          <span>Response Time</span>
-        </div>
-
-        <div>
-          <strong>{endpoint.uptime_percentage || 100}%</strong>
-          <span>Uptime</span>
-        </div>
+        <StatusBadge status={endpoint.status} />
       </div>
-
-      <p className="last-checked">
-        Last Checked: {formatDate(endpoint.last_checked_at)}
-      </p>
-
-      <div className="card-actions">
-        <Link className="details-btn" to={`/endpoint/${endpoint.id}`}>
-          View Details
-        </Link>
-
-        <button className="check-btn" onClick={() => onCheckNow(endpoint.id)}>
-          Check Now
-        </button>
-
-        <button className="delete-btn" onClick={() => onDelete(endpoint.id)}>
-          Delete
-        </button>
+      <div className="form-meta"><span>{endpoint.category || "General"}</span><span>{endpoint.last_checked_at ? new Date(endpoint.last_checked_at).toLocaleString() : "Not checked"}</span></div>
+      <div className="endpoint-card-metrics">
+        <div><strong>{endpoint.uptime_percentage == null ? "—" : `${endpoint.uptime_percentage}%`}</strong><span>Uptime</span></div>
+        <div><strong>{endpoint.response_time == null ? "—" : `${endpoint.response_time} ms`}</strong><span>Response</span></div>
+        <div><strong>{endpoint.method || "—"}</strong><span>Method</span></div>
       </div>
-    </div>
+      <div className="endpoint-card-actions">
+        <Link className="button button-secondary button-small" to={`/endpoint/${endpoint.id}`}>Details <Icon name="arrow" size={13} /></Link>
+        <button className="button button-secondary button-small" onClick={() => onCheckNow(endpoint.id)} disabled={checking}><Icon name="activity" size={13} />{checking ? "Checking" : "Check"}</button>
+        <button className="icon-button danger-action" onClick={() => onDelete(endpoint.id)} aria-label={`Delete ${endpoint.name}`} title="Delete API"><Icon name="trash" size={14} /></button>
+      </div>
+    </article>
   );
 }
 

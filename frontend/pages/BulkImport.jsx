@@ -1,91 +1,87 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-
+import { Link, useNavigate } from "react-router-dom";
 import Navbar from "../components/Navbar";
+import Icon from "../components/Icon";
 import API from "../services/api";
 
 function BulkImport() {
   const navigate = useNavigate();
-
-  const sampleJson = `[
-  {
-    "name": "JSONPlaceholder Posts",
-    "url": "https://jsonplaceholder.typicode.com/posts",
-    "method": "GET",
-    "category": "Testing"
-  },
-  {
-    "name": "DummyJSON Products",
-    "url": "https://dummyjson.com/products",
-    "method": "GET",
-    "category": "Public APIs"
-  },
-  {
-    "name": "GitHub API",
-    "url": "https://api.github.com",
-    "method": "GET",
-    "category": "Developer APIs"
-  },
-  {
-    "name": "Broken Test API",
-    "url": "https://wrong-api-test-12345.com/data",
-    "method": "GET",
-    "category": "Failure Testing"
-  }
-]`;
-
-  const [jsonInput, setJsonInput] = useState(sampleJson);
+  const [jsonInput, setJsonInput] = useState("[\n  {\n    \"name\": \"\",\n    \"url\": \"\",\n    \"method\": \"GET\",\n    \"category\": \"General\"\n  }\n]");
   const [message, setMessage] = useState("");
+  const [success, setSuccess] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const handleBulkImport = async (event) => {
     event.preventDefault();
-
+    setMessage("");
+    setSuccess(false);
+    let parsedData;
     try {
-      const parsedData = JSON.parse(jsonInput);
+      parsedData = JSON.parse(jsonInput);
+    } catch {
+      setMessage("This JSON is not valid. Check brackets, commas, and quotation marks.");
+      return;
+    }
 
-      const response = await API.post("/endpoints/bulk-import", {
-        endpoints: parsedData,
-      });
+    if (!Array.isArray(parsedData) || parsedData.length === 0) {
+      setMessage("Provide a non-empty JSON array of endpoints.");
+      return;
+    }
+    if (parsedData.some((endpoint) => !endpoint || typeof endpoint.name !== "string" || !endpoint.name.trim() || typeof endpoint.url !== "string" || !endpoint.url.trim())) {
+      setMessage("Every endpoint needs a non-empty name and URL.");
+      return;
+    }
+    if (parsedData.some((endpoint) => {
+      try { return !["http:", "https:"].includes(new URL(endpoint.url).protocol); }
+      catch { return true; }
+    })) {
+      setMessage("Each endpoint URL must be a valid HTTP or HTTPS address.");
+      return;
+    }
 
-      setMessage(response.data.message);
-
-      setTimeout(() => {
-        navigate("/dashboard");
-      }, 1000);
+    setSaving(true);
+    try {
+      const response = await API.post("/endpoints/bulk-import", { endpoints: parsedData });
+      setSuccess(true);
+      setMessage(response.data.message || "Endpoints imported successfully.");
+      window.setTimeout(() => navigate("/dashboard#endpoints"), 900);
     } catch (error) {
-      if (error instanceof SyntaxError) {
-        setMessage("Invalid JSON format");
-      } else {
-        setMessage(error.response?.data?.message || "Bulk import failed");
-      }
+      console.error("Bulk import failed:", error);
+      setMessage(error.response?.data?.message || "The endpoints could not be imported. Please try again.");
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
-    <div>
-      <Navbar />
-
-      <main className="form-page">
-        <div className="form-card large-form-card">
-          <h1>Bulk Import APIs</h1>
-          <p>Paste JSON data to add multiple APIs at once.</p>
-
-          <form onSubmit={handleBulkImport}>
-            <label>Endpoints JSON</label>
-
-            <textarea
-              className="json-textarea"
-              value={jsonInput}
-              onChange={(event) => setJsonInput(event.target.value)}
-            />
-
-            <button type="submit">Import APIs</button>
-          </form>
-
-          {message && <p className="message">{message}</p>}
+    <Navbar title="Bulk import">
+      <main className="page-content">
+        <div className="page-heading">
+          <div>
+            <div className="breadcrumb"><Link to="/dashboard">Workspace</Link><Icon name="chevron" size={13} /><strong>Bulk import</strong></div>
+            <h1>Import endpoints</h1>
+            <p>Add multiple APIs at once with a JSON array.</p>
+          </div>
         </div>
+        <section className="form-layout">
+          <div className="panel form-panel">
+            <div className="form-panel-heading"><h2>Endpoint data</h2><p>Include a name and URL for every endpoint. Method and category are optional.</p></div>
+            <form className="endpoint-form" onSubmit={handleBulkImport}>
+              <div className="form-field form-field-wide">
+                <label htmlFor="endpoint-json">JSON array</label>
+                <textarea id="endpoint-json" spellCheck="false" className="json-textarea" value={jsonInput} onChange={(event) => setJsonInput(event.target.value)} />
+                <span className="form-hint">Accepted fields: name, url, method, category. URLs must use HTTP or HTTPS.</span>
+              </div>
+              {message && <p className={`form-alert${success ? " form-alert-success" : ""}`} role={success ? "status" : "alert"}>{message}</p>}
+              <div className="form-actions">
+                <Link to="/dashboard#endpoints" className="button button-secondary">Cancel</Link>
+                <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Importing…" : <><Icon name="plus" size={15} /> Import endpoints</>}</button>
+              </div>
+            </form>
+          </div>
+        </section>
       </main>
-    </div>
+    </Navbar>
   );
 }
 
