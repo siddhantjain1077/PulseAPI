@@ -4,7 +4,7 @@ const environmentUrl = import.meta.env.VITE_API_URL?.trim();
 
 const API_BASE_URL =
   environmentUrl ||
-  "https://pulseapi-production-181e.up.railway.app/api";
+  "https://pulseapi-backend-9aw7.onrender.com/api";
 
 console.log("Vite mode:", import.meta.env.MODE);
 console.log("PulseAPI backend URL:", API_BASE_URL);
