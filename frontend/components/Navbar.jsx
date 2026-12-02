@@ -7,7 +7,7 @@ const navigation = [
   { label: "Monitored APIs", to: "/dashboard#endpoints", icon: "api" },
   { label: "Monitoring logs", to: "/logs", icon: "activity" },
   { label: "Incidents", to: "/incidents", icon: "incident" },
-];
+]; 
 
 function getStoredUser() {
   try {
