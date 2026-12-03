@@ -133,7 +133,8 @@ function Dashboard() {
   const pageEndpoints = filteredEndpoints.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const upCount = endpoints.filter((endpoint) => endpoint.status === "UP").length;
   const downCount = endpoints.filter((endpoint) => endpoint.status === "DOWN").length;
-  const unknownCount = endpoints.filter((endpoint) => !["UP", "DOWN"].includes(endpoint.status)).length;
+  const authFailedCount = endpoints.filter((endpoint) => endpoint.status === "AUTH_FAILED").length;
+  const unknownCount = endpoints.filter((endpoint) => !["UP", "DOWN", "AUTH_FAILED"].includes(endpoint.status)).length;
   const openIncidents = incidents.filter((incident) => incident.status === "ONGOING");
   const uptimeValues = endpoints.filter((endpoint) => endpoint.uptime_percentage != null).map((endpoint) => Number(endpoint.uptime_percentage)).filter(Number.isFinite);
   const responseValues = endpoints.filter((endpoint) => endpoint.response_time != null).map((endpoint) => Number(endpoint.response_time)).filter(Number.isFinite);
@@ -145,6 +146,7 @@ function Dashboard() {
     : "—";
   const healthData = [
     { name: "Operational", value: upCount, color: "#43d9a3" },
+    { name: "Authentication failed", value: authFailedCount, color: "#f0aa56" },
     { name: "Down", value: downCount, color: "#fa6b77" },
     { name: "Unknown", value: unknownCount, color: "#8c98ab" },
   ].filter((item) => item.value > 0);
@@ -189,7 +191,7 @@ function Dashboard() {
           <article className="metric-card">
             <div className="metric-top"><span className="metric-label">Monitored APIs</span><span className="metric-icon metric-icon-blue"><Icon name="api" size={17} /></span></div>
             <strong className="metric-value">{loading ? "—" : endpoints.length}</strong>
-            <span className="metric-foot">{loading ? "Loading" : `${upCount} operational · ${downCount} down`}</span>
+            <span className="metric-foot">{loading ? "Loading" : `${upCount} operational · ${authFailedCount} auth failed · ${downCount} down`}</span>
           </article>
           <article className="metric-card">
             <div className="metric-top"><span className="metric-label">Average uptime</span><span className="metric-icon metric-icon-green"><Icon name="chart" size={17} /></span></div>
@@ -232,6 +234,7 @@ function Dashboard() {
                 <div className="health-legend">
                   {[
                     ["Operational", upCount, "legend-green"],
+                    ["Auth failed", authFailedCount, "legend-amber"],
                     ["Down", downCount, "legend-red"],
                     ["Unknown", unknownCount, "legend-gray"],
                   ].map(([label, count, colorClass]) => <div className="legend-row" key={label}><span className={`legend-dot ${colorClass}`} /><span>{label}</span><strong>{count}</strong></div>)}
@@ -272,7 +275,7 @@ function Dashboard() {
             <div className="toolbar">
               <label className="search-control"><Icon name="search" size={16} /><input value={searchText} onChange={(event) => { setSearchText(event.target.value); setPage(1); }} placeholder="Search APIs…" aria-label="Search APIs" /></label>
               <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} aria-label="Filter by status">
-                <option value="ALL">All statuses</option><option value="UP">Operational</option><option value="DOWN">Down</option><option value="UNKNOWN">Unknown</option>
+                <option value="ALL">All statuses</option><option value="UP">Operational</option><option value="AUTH_FAILED">Authentication failed</option><option value="DOWN">Down</option><option value="UNKNOWN">Unknown</option>
               </select>
               <select value={categoryFilter} onChange={(event) => { setCategoryFilter(event.target.value); setPage(1); }} aria-label="Filter by category">
                 {categories.map((category) => <option value={category} key={category}>{category === "ALL" ? "All categories" : category}</option>)}

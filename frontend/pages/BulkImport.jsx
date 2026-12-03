@@ -6,7 +6,7 @@ import API from "../services/api";
 
 function BulkImport() {
   const navigate = useNavigate();
-  const [jsonInput, setJsonInput] = useState("[\n  {\n    \"name\": \"\",\n    \"url\": \"\",\n    \"method\": \"GET\",\n    \"category\": \"General\"\n  }\n]");
+  const [jsonInput, setJsonInput] = useState("[\n  {\n    \"name\": \"\",\n    \"url\": \"\",\n    \"method\": \"GET\",\n    \"category\": \"General\",\n    \"auth\": {\n      \"type\": \"API_KEY_HEADER\",\n      \"headerName\": \"x-api-key\",\n      \"value\": \"\"\n    }\n  }\n]");
   const [message, setMessage] = useState("");
   const [success, setSuccess] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -46,7 +46,7 @@ function BulkImport() {
       setMessage(response.data.message || "Endpoints imported successfully.");
       window.setTimeout(() => navigate("/dashboard#endpoints"), 900);
     } catch (error) {
-      console.error("Bulk import failed:", error);
+      console.error("Bulk import failed:", error.response?.status || "request error");
       setMessage(error.response?.data?.message || "The endpoints could not be imported. Please try again.");
     } finally {
       setSaving(false);
@@ -60,17 +60,17 @@ function BulkImport() {
           <div>
             <div className="breadcrumb"><Link to="/dashboard">Workspace</Link><Icon name="chevron" size={13} /><strong>Bulk import</strong></div>
             <h1>Import endpoints</h1>
-            <p>Add multiple APIs at once with a JSON array.</p>
+            <p>Add multiple APIs at once with a JSON array; existing imports without authentication remain supported.</p>
           </div>
         </div>
         <section className="form-layout">
           <div className="panel form-panel">
-            <div className="form-panel-heading"><h2>Endpoint data</h2><p>Include a name and URL for every endpoint. Method and category are optional.</p></div>
+            <div className="form-panel-heading"><h2>Endpoint data</h2><p>Include a name and URL for every endpoint. Method, category, and authentication are optional.</p></div>
             <form className="endpoint-form" onSubmit={handleBulkImport}>
               <div className="form-field form-field-wide">
                 <label htmlFor="endpoint-json">JSON array</label>
                 <textarea id="endpoint-json" spellCheck="false" className="json-textarea" value={jsonInput} onChange={(event) => setJsonInput(event.target.value)} />
-                <span className="form-hint">Accepted fields: name, url, method, category. URLs must use HTTP or HTTPS.</span>
+                <span className="form-hint">Optional auth object types: API_KEY_HEADER, API_KEY_QUERY, BEARER, BASIC, CUSTOM_HEADERS, or NONE. Authenticated endpoints require HTTPS.</span>
               </div>
               {message && <p className={`form-alert${success ? " form-alert-success" : ""}`} role={success ? "status" : "alert"}>{message}</p>}
               <div className="form-actions">

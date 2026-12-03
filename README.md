@@ -12,8 +12,8 @@
   <a href="https://pulse-api-six.vercel.app">
     <img src="https://img.shields.io/badge/Live%20Demo-Vercel-black?style=for-the-badge&logo=vercel" alt="Live Demo" />
   </a>
-  <a href="https://pulseapi-production-181e.up.railway.app/api/health">
-    <img src="https://img.shields.io/badge/Backend-Railway-purple?style=for-the-badge&logo=railway" alt="Backend" />
+  <a href="https://pulseapi-backend-9aw7.onrender.com/api/health">
+    <img src="https://img.shields.io/badge/Backend-Render-purple?style=for-the-badge&logo=render" alt="Backend" />
   </a>
   <!-- <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="MIT License" />
@@ -27,8 +27,8 @@
 | Service  | Platform      | URL                                                            |
 | -------- | ------------- | -------------------------------------------------------------- |
 | Frontend | Vercel        | [Open PulseAPI](https://pulse-api-six.vercel.app)              |
-| Backend  | Railway       | [Backend API](https://pulseapi-production-181e.up.railway.app) |
-| Database | Railway MySQL | Private Railway service                                        |
+| Backend  | Render        | [Backend API](https://pulseapi-backend-9aw7.onrender.com) |
+| Database | Neon          | PostgreSQL                                                        |
 
 ---
 
@@ -51,6 +51,8 @@ The application also provides a public status page that can be shared without au
 * JWT-based authentication
 * Protected dashboard and endpoint routes
 * User-specific monitored endpoints
+* Per-endpoint API keys, bearer tokens, Basic Auth, and custom headers
+* Encrypted credential storage and authenticated endpoint tests
 
 ### Endpoint Monitoring
 
@@ -157,15 +159,15 @@ Example:
 | -------------- | ----------------------------------- |
 | Node.js        | JavaScript runtime                  |
 | Express.js     | REST API server                     |
-| MySQL          | Relational database                 |
-| mysql2         | MySQL driver and connection pooling |
+| PostgreSQL     | Relational database                 |
+| Neon           | Managed PostgreSQL                  |
 | JSON Web Token | Authentication                      |
 | bcryptjs       | Password hashing                    |
 | Axios          | External API health checks          |
 | node-cron      | Scheduled monitoring                |
 | Nodemailer     | Email notifications                 |
 | CORS           | Frontend-backend communication      |
-| Railway        | Backend and database hosting        |
+| Render         | Backend hosting                     |
 
 ---
 
@@ -180,13 +182,13 @@ Example:
              ▼
 ┌─────────────────────────┐
 │  Node.js + Express API  │
-│         Railway         │
+│          Render         │
 └────────────┬────────────┘
-             │ Private Railway Network
+             │ TLS PostgreSQL connection
              ▼
 ┌─────────────────────────┐
-│      MySQL Database     │
-│         Railway         │
+│    PostgreSQL Database  │
+│          Neon           │
 └─────────────────────────┘
              ▲
              │
@@ -279,9 +281,11 @@ PulseAPI/
 | ------ | -------------------------------------- | -------------: | ---------------------------------- |
 | GET    | `/api/endpoints`                       |            Yes | Get the user's monitored endpoints |
 | POST   | `/api/endpoints`                       |            Yes | Add a new endpoint                 |
+| PUT    | `/api/endpoints/:id`                   |            Yes | Update endpoint/authentication     |
 | DELETE | `/api/endpoints/:id`                   |            Yes | Delete an endpoint                 |
 | GET    | `/api/endpoints/:id`                   |            Yes | Get endpoint details               |
 | POST   | `/api/endpoints/:id/check-now`         |            Yes | Manually check an endpoint         |
+| POST   | `/api/endpoints/test-auth`             |            Yes | Test endpoint authentication       |
 | GET    | `/api/endpoints/:id/logs`              |            Yes | Get monitoring logs                |
 | POST   | `/api/endpoints/bulk-import`           |            Yes | Import multiple endpoints          |
 | GET    | `/api/endpoints/incidents`             |            Yes | Get incident history               |
@@ -299,6 +303,23 @@ Protected routes require:
 Authorization: Bearer YOUR_JWT_TOKEN
 ```
 
+### Endpoint authentication
+
+The `auth` object is optional when creating or bulk-importing endpoints. Existing JSON imports without it continue to work. Supported examples:
+
+```json
+{ "type": "API_KEY_HEADER", "headerName": "x-api-key", "value": "your-key" }
+{ "type": "API_KEY_QUERY", "queryParamName": "api_key", "value": "your-key" }
+{ "type": "BEARER", "value": "your-token" }
+{ "type": "BASIC", "username": "your-user", "password": "your-password" }
+{ "type": "CUSTOM_HEADERS", "headers": [{ "name": "x-tenant", "value": "your-value" }] }
+{ "type": "NONE" }
+```
+
+Test unsaved credentials with authenticated `POST /api/endpoints/test-auth` using `{ "url": "https://api.example.com/health", "method": "GET", "auth": { ... } }`. Only a 2xx response passes; a successful response does not guarantee every permission or scope is valid. Saved settings can be edited with `PUT /api/endpoints/:id`; choose `NONE` to remove them. Credential values are encrypted with `CREDENTIAL_ENCRYPTION_KEY` and are never returned by endpoint APIs.
+
+Authenticated checks require HTTPS. The backend rejects private/local network targets, pins validated public DNS addresses, and does not follow redirects, so credentials are not forwarded to a redirected host.
+
 ---
 
 ## Local Installation
@@ -309,7 +330,7 @@ Install the following:
 
 * Node.js
 * npm
-* MySQL
+* PostgreSQL (or a Neon connection string)
 * Git
 
 ### Clone the repository
@@ -336,26 +357,21 @@ Add:
 
 ```env
 PORT=5000
-
-DB_HOST=localhost
-DB_PORT=3306
-DB_USER=root
-DB_PASSWORD=your_mysql_password
-DB_NAME=pulseapi_db
-
-JWT_SECRET=replace_with_a_secure_random_secret
-
+DATABASE_URL=postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require
+JWT_SECRET=replace_with_a_long_random_secret
+CREDENTIAL_ENCRYPTION_KEY=generate_a_32_byte_base64_key
 FRONTEND_URL=http://localhost:5173
-
 EMAIL_USER=your_email@gmail.com
 EMAIL_PASS=your_gmail_app_password
 ```
 
-Create the local database:
+Generate the encryption key once and store it as a secret:
 
-```sql
-CREATE DATABASE IF NOT EXISTS pulseapi_db;
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
+
+Use a PostgreSQL connection URL from Neon (or another PostgreSQL service). On startup PulseAPI creates its existing tables and safely adds the authentication/logging columns; it does not reset existing records.
 
 Start the backend:
 
@@ -445,10 +461,10 @@ Install Command: npm install
 Add:
 
 ```env
-VITE_API_URL=https://pulseapi-production-181e.up.railway.app/api
+VITE_API_URL=https://pulseapi-backend-9aw7.onrender.com/api
 ```
 
-### Backend on Railway
+### Backend on Render
 
 Use:
 
@@ -457,20 +473,16 @@ Root Directory: backend
 Start Command: npm start
 ```
 
-Add the backend environment variables through the Railway Variables panel.
-
-For a backend and MySQL database inside the same Railway project:
+Configure these environment variables in the Render service dashboard:
 
 ```env
-DB_HOST=mysql.railway.internal
-DB_PORT=3306
-DB_USER=root
-DB_PASSWORD=your_railway_mysql_password
-DB_NAME=railway
-
-JWT_SECRET=replace_with_a_secure_random_secret
+DATABASE_URL=your_Neon_PostgreSQL_connection_string
+JWT_SECRET=your_long_random_JWT_secret
+CREDENTIAL_ENCRYPTION_KEY=your_32_byte_base64_or_64_character_hex_key
 FRONTEND_URL=https://pulse-api-six.vercel.app
 ```
+
+Keep the encryption key stable and private. Changing it without decrypting/re-encrypting saved endpoint credentials makes those credentials unavailable. Do not expose it through `VITE_*` variables or put it in Vercel.
 
 Never commit real production credentials to GitHub.
 
@@ -520,6 +532,21 @@ https://invalid-pulseapi-test-12345.com
 
 Use this to test network-error handling.
 
+### Authentication checks and regression tests
+
+In the UI, add or edit an API, choose an authentication type, enter the credentials, and use **Test authentication** before saving. To check a saved configuration again, open **Edit API**, leave saved secret fields empty to retain them, and test again. Use an API endpoint you own or are authorized to monitor.
+
+Run the backend unit tests and frontend production build:
+
+```bash
+cd backend
+npm test
+cd ../frontend
+npm run build
+```
+
+The test button distinguishes 2xx, 401, 403, redirects, other HTTP responses, timeouts, and network failures.
+
 ---
 
 ## Security Practices
@@ -528,6 +555,8 @@ Use this to test network-error handling.
 * Protected routes require JWT authentication.
 * SQL parameters should use prepared statements.
 * Environment variables are used for credentials.
+* Monitored API credentials use AES-256-GCM encryption at rest and require a stable 32-byte `CREDENTIAL_ENCRYPTION_KEY`.
+* Authenticated requests require HTTPS; redirects are not followed and private/local destinations are blocked.
 * CORS restricts access to configured frontend origins.
 * `.env` files must never be committed.
 * Database and email credentials should be rotated if exposed.
@@ -543,27 +572,19 @@ Create `frontend/.env.local` for local development or add `VITE_API_URL` in Verc
 
 ### CORS error
 
-Confirm the frontend URL is present in the backend CORS allowlist or the Railway `FRONTEND_URL` variable.
+Confirm the frontend URL is present in the backend CORS allowlist or the Render `FRONTEND_URL` variable.
 
 ### Database variables are undefined
 
-Create `backend/.env` locally or configure the variables in Railway.
+Create `backend/.env.local` locally or configure the variables in Render.
 
-### MySQL access denied
+### PostgreSQL connection failure
 
-Verify:
+Verify that `DATABASE_URL` is the Neon PostgreSQL connection string and includes the required SSL settings.
 
-```text
-DB_HOST
-DB_PORT
-DB_USER
-DB_PASSWORD
-DB_NAME
-```
+### Render cannot find a module
 
-### Railway cannot find a module
-
-Railway runs on Linux, so filenames and imports are case-sensitive.
+Render runs on Linux, so filenames and imports are case-sensitive.
 
 Example:
 
@@ -594,7 +615,7 @@ is included during the Vercel build.
 * [ ] Custom monitoring intervals
 * [ ] Slack and Discord alerts
 * [ ] Webhook notifications
-* [ ] API-key and custom-header support
+* [x] API-key and custom-header support
 * [ ] SSL certificate expiry monitoring
 * [ ] Multi-region monitoring
 * [ ] Team workspaces
@@ -647,5 +668,5 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for more information.
 
 
 <p align="center">
-  Built with React, Node.js, Express, MySQL, Railway and Vercel.
+  Built with React, Node.js, Express, PostgreSQL, Render and Vercel.
 </p>

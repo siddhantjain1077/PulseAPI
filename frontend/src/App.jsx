@@ -130,6 +130,15 @@ function App() {
         }
       />
 
+      <Route
+        path="/endpoint/:id/edit"
+        element={
+          <ProtectedRoute>
+            <AddEndpoint />
+          </ProtectedRoute>
+        }
+      />
+
       <Route path="/status/:userId" element={<PublicStatus />} />
 
       <Route

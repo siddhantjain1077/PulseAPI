@@ -37,6 +37,18 @@ const initDatabase = async () => {
       FOREIGN KEY (endpoint_id) REFERENCES endpoints(id) ON DELETE CASCADE
     )`,
 
+    `CREATE TABLE IF NOT EXISTS endpoint_auth (
+      endpoint_id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      auth_type VARCHAR(30) NOT NULL,
+      encrypted_config TEXT NOT NULL,
+      last_test_status VARCHAR(30) DEFAULT 'NOT_TESTED',
+      last_tested_at TIMESTAMP NULL,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (endpoint_id) REFERENCES endpoints(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )`,
+
     `CREATE TABLE IF NOT EXISTS incidents (
       id SERIAL PRIMARY KEY,
       endpoint_id INTEGER NOT NULL,
@@ -48,6 +60,15 @@ const initDatabase = async () => {
       error_message TEXT,
       FOREIGN KEY (endpoint_id) REFERENCES endpoints(id) ON DELETE CASCADE
     )`,
+
+    `ALTER TABLE api_logs
+      ADD COLUMN IF NOT EXISTS failure_type VARCHAR(30) NULL`,
+
+    `ALTER TABLE incidents
+      ADD COLUMN IF NOT EXISTS failure_type VARCHAR(30) NULL`,
+
+    `CREATE INDEX IF NOT EXISTS idx_endpoint_auth_user_id
+      ON endpoint_auth(user_id)`,
 
     `CREATE INDEX IF NOT EXISTS idx_endpoints_user_id
       ON endpoints(user_id)`,

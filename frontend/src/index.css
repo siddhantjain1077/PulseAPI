@@ -61,6 +61,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 .theme-light .status-up { border-color: #cbe8d9; background: #e8f7ef; color: #176847; }
 .theme-light .status-down { border-color: #f0d0d2; background: #fff0f0; color: #a23a43; }
+.theme-light .status-auth-failed { border-color: #f2d8b8; background: #fff5e8; color: #915313; }
 .theme-light .status-unknown { border-color: #e4e8f0; background: #f1f3f7; color: #5f6b7b; }
 
 .sidebar {
@@ -195,6 +196,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .status-badge { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border: 1px solid transparent; border-radius: 20px; font-size: 8px; font-weight: 700; letter-spacing: .2px; }
 .status-up { border-color: rgba(67,217,163,.17); background: rgba(67,217,163,.09); color: #65e0b2; }
 .status-down { border-color: rgba(250,107,119,.18); background: rgba(250,107,119,.09); color: #ff8993; }
+.status-auth-failed { border-color: rgba(240,170,86,.22); background: rgba(240,170,86,.1); color: #f0b66f; }
 .status-unknown { border-color: var(--border); background: var(--surface-raised); color: var(--text-muted); }
 .status-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .row-actions { display: flex; justify-content: flex-end; gap: 4px; }
@@ -264,6 +266,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .form-alert-success { border-color: rgba(67,217,163,.22); background: rgba(67,217,163,.08); color: #72dfb7; }
 .form-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; color: var(--text-muted); font-size: 9px; }
 .form-meta span { padding: 5px 8px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface-raised); }
+.auth-test-row { display: flex; grid-column: 1 / -1; align-items: center; justify-content: space-between; gap: 12px; }
+.auth-test-row .form-hint { max-width: 470px; }
+.auth-advisory { display: block; margin-top: 5px; }
+.auth-scope-note { margin: -5px 0 14px; }
+.custom-header-list { gap: 10px; }
+.custom-header-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(150px, 2fr) auto; gap: 8px; }
+.custom-header-row input { min-width: 0; min-height: 36px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-raised); color: var(--text-primary); font-size: 10px; }
+.secret-input-wrap { display: flex; width: 100%; min-width: 0; }
+.secret-input-wrap input { min-width: 0; flex: 1; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.secret-reveal { padding: 0 9px; border: 1px solid var(--border); border-left: 0; border-radius: 0 7px 7px 0; background: var(--surface-raised); color: var(--text-muted); font-size: 9px; cursor: pointer; }
+.secret-reveal:hover { color: var(--text-primary); }
+.custom-header-row .secret-input-wrap input { min-height: 36px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px 0 0 7px; background: var(--surface-raised); color: var(--text-primary); font-size: 10px; }
+.custom-header-add { justify-self: start; }
 .endpoint-url-line { overflow-wrap: anywhere; }
 .incident-summary { display: inline-flex; align-items: center; gap: 7px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text-secondary); font-size: 10px; }
 .incident-summary .status-dot { background: var(--text-muted); }
@@ -397,6 +412,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .form-field-wide, .form-actions, .form-alert { grid-column: auto; }
   .details-meta-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
   .details-meta-card { padding: 11px; }
+}
+
+@media (max-width: 680px) {
+  .custom-header-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .custom-header-row > button { grid-column: 1 / -1; justify-self: start; }
+  .auth-test-row { align-items: flex-start; flex-direction: column; }
 }
 
 @media (prefers-reduced-motion: reduce) {

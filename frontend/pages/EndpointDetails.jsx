@@ -110,7 +110,10 @@ function EndpointDetails() {
             <h1>{endpoint.name}</h1>
             <p className="endpoint-url-line">{endpoint.method} · {endpoint.url}</p>
           </div>
-          <button className="button button-primary" onClick={checkNow} disabled={checking}><Icon name="activity" size={15} />{checking ? "Checking…" : "Check now"}</button>
+          <div className="heading-actions">
+            <Link className="button button-secondary" to={`/endpoint/${id}/edit`}>Edit API</Link>
+            <button className="button button-primary" onClick={checkNow} disabled={checking}><Icon name="activity" size={15} />{checking ? "Checking…" : "Check now"}</button>
+          </div>
         </div>
         {error && <div className="inline-alert" role="alert"><Icon name="incident" size={16} />{error}<button onClick={fetchEndpointDetails}>Try again</button></div>}
 
@@ -119,7 +122,10 @@ function EndpointDetails() {
           <article className="details-meta-card"><span>Latest response</span><strong>{endpoint.response_time == null ? "—" : `${endpoint.response_time} ms`}</strong></article>
           <article className="details-meta-card"><span>Recorded uptime</span><strong>{endpoint.uptime_percentage == null ? "—" : `${endpoint.uptime_percentage}%`}</strong></article>
           <article className="details-meta-card"><span>Category</span><strong>{endpoint.category || "General"}</strong></article>
+          <article className="details-meta-card"><span>Authentication</span><strong>{(endpoint.auth_type || "NONE").replaceAll("_", " ")}</strong></article>
+          <article className="details-meta-card"><span>Latest authentication test</span><strong>{endpoint.auth_type === "NONE" ? "Not configured" : (endpoint.auth_test_status || "NOT_TESTED").replaceAll("_", " ")}</strong></article>
         </section>
+        {endpoint.auth_test_status === "SUCCESS" && <p className="form-hint auth-scope-note">A successful 2xx request does not guarantee every permission or scope is valid.</p>}
 
         <section className="panel details-panel">
           <div className="panel-heading"><div><h2>Response time history</h2><p>Recorded monitoring checks for this endpoint</p></div><span className="panel-live"><Icon name="clock" size={13} /> {logs.length} checks</span></div>
@@ -142,9 +148,9 @@ function EndpointDetails() {
           <div className="panel-heading"><div><h2>Monitoring log</h2><p>Up to 100 most recent checks</p></div></div>
           <div className="table-scroll">
             <table className="data-table">
-              <thead><tr><th>Checked at</th><th>Status</th><th>HTTP code</th><th>Response time</th><th>Error detail</th></tr></thead>
+              <thead><tr><th>Checked at</th><th>Status</th><th>HTTP code</th><th>Response time</th><th>Failure type / detail</th></tr></thead>
               <tbody>
-                {logs.map((log) => <tr key={log.id}><td>{formatDate(log.checked_at)}</td><td><StatusBadge status={log.status} /></td><td>{log.status_code ?? "—"}</td><td>{log.response_time == null ? "—" : `${log.response_time} ms`}</td><td className={log.error_message ? "error-text" : "muted-cell"}>{log.error_message || "—"}</td></tr>)}
+                {logs.map((log) => <tr key={log.id}><td>{formatDate(log.checked_at)}</td><td><StatusBadge status={log.status} /></td><td>{log.status_code ?? "—"}</td><td>{log.response_time == null ? "—" : `${log.response_time} ms`}</td><td className={log.error_message ? "error-text" : "muted-cell"}>{log.failure_type ? `${log.failure_type.replaceAll("_", " ")} · ` : ""}{log.error_message || "—"}</td></tr>)}
                 {!logs.length && <tr><td colSpan="5"><div className="table-empty"><span className="empty-icon"><Icon name="activity" size={19} /></span><strong>No checks recorded yet</strong><span>Run a check to begin collecting monitoring history.</span></div></td></tr>}
               </tbody>
             </table>

@@ -1,326 +1,459 @@
-
 const db = require("../config/db");
 const { checkSingleEndpoint } = require("../services/apiChecker");
+const {
+  validateAuthConfig,
+  mergeAuthConfig,
+  encryptAuthConfig,
+  decryptAuthConfig,
+  probeEndpoint,
+  getPublicAuthMetadata,
+} = require("../services/endpointAuth");
 
-// Add a new endpoint
-exports.addEndpoint = async (req, res) => {
-  const { name, url, method, category } = req.body;
-  const userId = req.user.id;
+const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 
-  if (!name || !url) {
-    return res.status(400).json({
-      message: "Name and URL are required",
-    });
+const sanitizeEndpointUrl = (value) => {
+  try {
+    const url = new URL(value);
+    url.username = "";
+    url.password = "";
+    for (const key of url.searchParams.keys()) {
+      if (/(key|token|secret|auth|password|credential)/i.test(key)) url.searchParams.set(key, "[REDACTED]");
+    }
+    return url.toString();
+  } catch {
+    return "[URL REDACTED]";
+  }
+};
+
+const validateEndpoint = (endpoint) => {
+  if (!endpoint || typeof endpoint !== "object" || Array.isArray(endpoint)) {
+    throw new Error("Each endpoint must be an object.");
+  }
+  if (typeof endpoint.name !== "string" || !endpoint.name.trim() || endpoint.name.trim().length > 100) {
+    throw new Error("Each endpoint needs a name of 1 to 100 characters.");
+  }
+  if (typeof endpoint.url !== "string" || !endpoint.url.trim() || endpoint.url.trim().length > 500) {
+    throw new Error("Each endpoint needs a URL of 1 to 500 characters.");
+  }
+  let url;
+  try {
+    url = new URL(endpoint.url);
+  } catch {
+    throw new Error("Each endpoint URL must be a valid HTTP or HTTPS address.");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) {
+    throw new Error("Endpoint URLs must use HTTP or HTTPS and must not contain embedded credentials or fragments.");
+  }
+  const method = String(endpoint.method || "GET").toUpperCase();
+  if (!METHODS.has(method)) throw new Error("Choose a supported HTTP method.");
+  if (endpoint.category != null && (typeof endpoint.category !== "string" || endpoint.category.length > 100)) {
+    throw new Error("Endpoint category must be 100 characters or fewer.");
+  }
+  return {
+    name: endpoint.name.trim(),
+    url: url.toString(),
+    method,
+    category: endpoint.category?.trim() || "General",
+  };
+};
+
+const getAuthRecord = async (client, endpointId, userId) => {
+  const result = await client.query(
+    `SELECT auth_type, encrypted_config, last_test_status, last_tested_at
+     FROM endpoint_auth
+     WHERE endpoint_id = $1 AND user_id = $2`,
+    [endpointId, userId]
+  );
+  return result.rows[0] || null;
+};
+
+const saveAuthConfig = async (client, endpointId, userId, input, previousRecord = null) => {
+  if (input === undefined) return;
+  const previous = previousRecord?.encrypted_config
+    ? decryptAuthConfig(previousRecord.encrypted_config)
+    : null;
+  const config = previous && previous.type === String(input?.type || "NONE").toUpperCase()
+    ? mergeAuthConfig(previous, input)
+    : validateAuthConfig(input);
+
+  if (config.type === "NONE") {
+    await client.query("DELETE FROM endpoint_auth WHERE endpoint_id = $1 AND user_id = $2", [endpointId, userId]);
+    return;
   }
 
+  await client.query(
+    `INSERT INTO endpoint_auth
+      (endpoint_id, user_id, auth_type, encrypted_config, last_test_status, last_tested_at, updated_at)
+     VALUES ($1, $2, $3, $4, 'NOT_TESTED', NULL, NOW())
+     ON CONFLICT (endpoint_id) DO UPDATE SET
+       user_id = EXCLUDED.user_id,
+       auth_type = EXCLUDED.auth_type,
+       encrypted_config = EXCLUDED.encrypted_config,
+       last_test_status = 'NOT_TESTED',
+       last_tested_at = NULL,
+       updated_at = NOW()`,
+    [endpointId, userId, config.type, encryptAuthConfig(config)]
+  );
+};
+
+const endpointWithAuthMetadata = async (client, endpoint, userId) => {
+  const authRecord = await getAuthRecord(client, endpoint.id, userId);
+  const config = authRecord?.encrypted_config
+    ? decryptAuthConfig(authRecord.encrypted_config)
+    : { type: "NONE" };
+  return {
+    ...endpoint,
+    url: sanitizeEndpointUrl(endpoint.url),
+    ...getPublicAuthMetadata(
+      config,
+      authRecord?.last_test_status,
+      authRecord?.last_tested_at
+    ),
+  };
+};
+
+exports.addEndpoint = async (req, res) => {
+  let endpoint;
+  let config;
   try {
-    const sql = `
-      INSERT INTO endpoints
-      (user_id, name, url, method, category)
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING id
-    `;
+    endpoint = validateEndpoint(req.body);
+    config = validateAuthConfig(req.body.auth);
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
 
-    const result = await db.query(sql, [
-      userId,
-      name,
-      url,
-      method || "GET",
-      category || "General",
-    ]);
-
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await client.query(
+      `INSERT INTO endpoints (user_id, name, url, method, category)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id`,
+      [req.user.id, endpoint.name, endpoint.url, endpoint.method, endpoint.category]
+    );
+    await saveAuthConfig(client, result.rows[0].id, req.user.id, config);
+    await client.query("COMMIT");
     return res.status(201).json({
       message: "Endpoint added successfully",
       endpointId: result.rows[0].id,
     });
   } catch (error) {
-    console.error("Add endpoint error:", error.message);
-
-    return res.status(500).json({
-      message: "Failed to add endpoint",
-      error: error.message,
-    });
+    await client.query("ROLLBACK");
+    console.error("Add endpoint failed:", error.code || "database error");
+    return res.status(500).json({ message: "Failed to add endpoint. Check the backend configuration and try again." });
+  } finally {
+    client.release();
   }
 };
 
-// Manually check an endpoint
+exports.updateEndpoint = async (req, res) => {
+  const endpointId = req.params.id;
+  const userId = req.user.id;
+  const hasEndpointFields = ["name", "url", "method", "category"].some((key) => req.body[key] !== undefined);
+  if (!hasEndpointFields && req.body.auth === undefined) {
+    return res.status(400).json({ message: "Provide at least one endpoint or authentication setting to update." });
+  }
+
+  let endpoint;
+  try {
+    endpoint = hasEndpointFields
+      ? validateEndpoint({
+        name: req.body.name === undefined ? "Endpoint" : req.body.name,
+        url: req.body.url === undefined ? "https://placeholder.invalid/" : req.body.url,
+        method: req.body.method === undefined ? "GET" : req.body.method,
+        category: req.body.category === undefined ? "General" : req.body.category,
+      })
+      : null;
+    if (req.body.auth !== undefined) validateAuthConfig({ ...req.body.auth, value: req.body.auth.value || "replacement-value", password: req.body.auth.password || "replacement-value", username: req.body.auth.username || "replacement-value", headers: req.body.auth.headers?.map((header) => ({ ...header, value: header.value || "replacement-value" })) });
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
+
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const existing = await client.query(
+      "SELECT * FROM endpoints WHERE id = $1 AND user_id = $2 FOR UPDATE",
+      [endpointId, userId]
+    );
+    if (!existing.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ message: "Endpoint not found" });
+    }
+
+    if (hasEndpointFields) {
+      const current = existing.rows[0];
+      await client.query(
+        `UPDATE endpoints SET name = $1, url = $2, method = $3, category = $4
+         WHERE id = $5 AND user_id = $6`,
+        [
+          req.body.name === undefined ? current.name : endpoint.name,
+          req.body.url === undefined ? current.url : endpoint.url,
+          req.body.method === undefined ? current.method : endpoint.method,
+          req.body.category === undefined ? current.category : endpoint.category,
+          endpointId,
+          userId,
+        ]
+      );
+    }
+
+    if (req.body.auth !== undefined) {
+      const previous = await getAuthRecord(client, endpointId, userId);
+      await saveAuthConfig(client, endpointId, userId, req.body.auth, previous);
+    }
+    await client.query("COMMIT");
+    return res.json({ message: "Endpoint updated successfully" });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    if (error.code === "INVALID_AUTH_CONFIG" || error.code === "INVALID_ENDPOINT_TARGET") {
+      return res.status(400).json({ message: error.message });
+    }
+    console.error("Update endpoint failed:", error.code || "database error");
+    return res.status(500).json({ message: "Failed to update endpoint." });
+  } finally {
+    client.release();
+  }
+};
+
+exports.testEndpointAuth = async (req, res) => {
+  const { url, method, endpointId } = req.body;
+  const userId = req.user.id;
+  let auth;
+
+  try {
+    if (endpointId) {
+      const owned = await db.query(
+        "SELECT id FROM endpoints WHERE id = $1 AND user_id = $2",
+        [endpointId, userId]
+      );
+      if (!owned.rows.length) return res.status(404).json({ message: "Endpoint not found" });
+    }
+
+    if (req.body.auth !== undefined) {
+      const input = req.body.auth;
+      const previousRecord = endpointId ? await getAuthRecord(db, endpointId, userId) : null;
+      const previous = previousRecord?.encrypted_config
+        ? decryptAuthConfig(previousRecord.encrypted_config)
+        : null;
+      auth = previous && previous.type === String(input?.type || "NONE").toUpperCase()
+        ? mergeAuthConfig(previous, input)
+        : validateAuthConfig(input);
+    } else if (endpointId) {
+      const previousRecord = await getAuthRecord(db, endpointId, userId);
+      auth = previousRecord?.encrypted_config
+        ? decryptAuthConfig(previousRecord.encrypted_config)
+        : { type: "NONE" };
+    } else {
+      return res.status(400).json({ message: "Authentication settings are required." });
+    }
+
+    const result = await probeEndpoint({ url, method, auth });
+    if (endpointId) {
+      const previousRecord = await getAuthRecord(db, endpointId, userId);
+      const saved = previousRecord?.encrypted_config
+        ? decryptAuthConfig(previousRecord.encrypted_config)
+        : { type: "NONE" };
+      if (JSON.stringify(saved) === JSON.stringify(auth) && saved.type !== "NONE") {
+        await db.query(
+          `UPDATE endpoint_auth
+           SET last_test_status = $1, last_tested_at = NOW()
+           WHERE endpoint_id = $2 AND user_id = $3`,
+          [result.success ? "SUCCESS" : result.result.toUpperCase(), endpointId, userId]
+        );
+      }
+    }
+    return res.json({
+      ...result,
+      advisory: result.success
+        ? "A 2xx response confirms this request succeeded; it does not guarantee every permission or scope is valid."
+        : undefined,
+    });
+  } catch (error) {
+    if (error.code === "INVALID_AUTH_CONFIG" || error.code === "INVALID_ENDPOINT_TARGET") {
+      return res.status(400).json({ message: error.message });
+    }
+    console.error("Authentication test failed:", error.code || "request error");
+    return res.status(500).json({ message: "The authentication test could not be completed." });
+  }
+};
+
 exports.checkEndpointNow = async (req, res) => {
   const endpointId = req.params.id;
   const userId = req.user.id;
-
   try {
     const result = await db.query(
       "SELECT * FROM endpoints WHERE id = $1 AND user_id = $2",
       [endpointId, userId]
     );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({
-        message: "Endpoint not found",
-      });
-    }
+    if (!result.rows.length) return res.status(404).json({ message: "Endpoint not found" });
 
     await checkSingleEndpoint(result.rows[0]);
-
-    const updatedResult = await db.query(
+    const updated = await db.query(
       "SELECT * FROM endpoints WHERE id = $1 AND user_id = $2",
       [endpointId, userId]
     );
-
-    return res.json({
-      message: "Endpoint checked successfully",
-      endpoint: updatedResult.rows[0],
-    });
+    const endpoint = await endpointWithAuthMetadata(db, updated.rows[0], userId);
+    return res.json({ message: "Endpoint checked successfully", endpoint });
   } catch (error) {
-    console.error("Manual endpoint check error:", error.message);
-
-    return res.status(500).json({
-      message: "Manual check failed",
-      error: error.message,
-    });
+    console.error("Manual endpoint check failed:", error.code || "request error");
+    return res.status(500).json({ message: "Manual check failed." });
   }
 };
 
-// Get one endpoint
 exports.getEndpointById = async (req, res) => {
-  const endpointId = req.params.id;
-  const userId = req.user.id;
-
   try {
     const result = await db.query(
       "SELECT * FROM endpoints WHERE id = $1 AND user_id = $2",
-      [endpointId, userId]
+      [req.params.id, req.user.id]
     );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({
-        message: "Endpoint not found",
-      });
-    }
-
-    return res.json(result.rows[0]);
+    if (!result.rows.length) return res.status(404).json({ message: "Endpoint not found" });
+    return res.json(await endpointWithAuthMetadata(db, result.rows[0], req.user.id));
   } catch (error) {
-    console.error("Get endpoint error:", error.message);
-
-    return res.status(500).json({
-      message: "Failed to fetch endpoint",
-      error: error.message,
-    });
+    console.error("Get endpoint failed:", error.code || "database error");
+    return res.status(500).json({ message: "Failed to fetch endpoint." });
   }
 };
 
-// Get endpoint monitoring logs
 exports.getEndpointLogs = async (req, res) => {
-  const endpointId = req.params.id;
-  const userId = req.user.id;
-
   try {
-    const endpointResult = await db.query(
+    const endpoint = await db.query(
       "SELECT id FROM endpoints WHERE id = $1 AND user_id = $2",
-      [endpointId, userId]
+      [req.params.id, req.user.id]
     );
-
-    if (endpointResult.rows.length === 0) {
-      return res.status(404).json({
-        message: "Endpoint not found",
-      });
-    }
-
-    const logsResult = await db.query(
-      `SELECT *
-       FROM api_logs
-       WHERE endpoint_id = $1
-       ORDER BY checked_at DESC
-       LIMIT 100`,
-      [endpointId]
+    if (!endpoint.rows.length) return res.status(404).json({ message: "Endpoint not found" });
+    const logs = await db.query(
+      `SELECT * FROM api_logs WHERE endpoint_id = $1 ORDER BY checked_at DESC LIMIT 100`,
+      [req.params.id]
     );
-
-    return res.json(logsResult.rows);
+    return res.json(logs.rows);
   } catch (error) {
-    console.error("Get endpoint logs error:", error.message);
-
-    return res.status(500).json({
-      message: "Failed to fetch logs",
-      error: error.message,
-    });
+    console.error("Get endpoint logs failed:", error.code || "database error");
+    return res.status(500).json({ message: "Failed to fetch logs." });
   }
 };
 
-// Get all endpoints belonging to the logged-in user
 exports.getEndpoints = async (req, res) => {
-  const userId = req.user.id;
-
   try {
     const result = await db.query(
-      `SELECT *
+      `SELECT endpoints.*, endpoint_auth.auth_type, endpoint_auth.last_test_status,
+              endpoint_auth.last_tested_at, endpoint_auth.encrypted_config
        FROM endpoints
-       WHERE user_id = $1
-       ORDER BY created_at DESC`,
-      [userId]
+       LEFT JOIN endpoint_auth
+         ON endpoint_auth.endpoint_id = endpoints.id
+        AND endpoint_auth.user_id = endpoints.user_id
+       WHERE endpoints.user_id = $1
+       ORDER BY endpoints.created_at DESC`,
+      [req.user.id]
     );
-
-    return res.json(result.rows);
-  } catch (error) {
-    console.error("Get endpoints error:", error.message);
-
-    return res.status(500).json({
-      message: "Failed to fetch endpoints",
-      error: error.message,
+    const endpoints = result.rows.map((row) => {
+      const { encrypted_config: encryptedConfig, last_test_status: testStatus, last_tested_at: testedAt, auth_type: authType, ...endpoint } = row;
+      const config = encryptedConfig ? decryptAuthConfig(encryptedConfig) : { type: authType || "NONE" };
+      return {
+        ...endpoint,
+        url: sanitizeEndpointUrl(endpoint.url),
+        ...getPublicAuthMetadata(config, testStatus, testedAt),
+      };
     });
+    return res.json(endpoints);
+  } catch (error) {
+    console.error("Get endpoints failed:", error.code || "database error");
+    return res.status(500).json({ message: "Failed to fetch endpoints." });
   }
 };
 
-// Delete an endpoint
 exports.deleteEndpoint = async (req, res) => {
-  const endpointId = req.params.id;
-  const userId = req.user.id;
-
   try {
     const result = await db.query(
       "DELETE FROM endpoints WHERE id = $1 AND user_id = $2",
-      [endpointId, userId]
+      [req.params.id, req.user.id]
     );
-
-    if (result.rowCount === 0) {
-      return res.status(404).json({
-        message: "Endpoint not found",
-      });
-    }
-
-    return res.json({
-      message: "Endpoint deleted successfully",
-    });
+    if (!result.rowCount) return res.status(404).json({ message: "Endpoint not found" });
+    return res.json({ message: "Endpoint deleted successfully" });
   } catch (error) {
-    console.error("Delete endpoint error:", error.message);
-
-    return res.status(500).json({
-      message: "Failed to delete endpoint",
-      error: error.message,
-    });
+    console.error("Delete endpoint failed:", error.code || "database error");
+    return res.status(500).json({ message: "Failed to delete endpoint." });
   }
 };
 
-// Bulk import endpoints
 exports.bulkImportEndpoints = async (req, res) => {
-  const userId = req.user.id;
   const { endpoints } = req.body;
-
-  if (!Array.isArray(endpoints) || endpoints.length === 0) {
-    return res.status(400).json({
-      message: "Endpoints array is required",
-    });
+  if (!Array.isArray(endpoints) || endpoints.length === 0 || endpoints.length > 100) {
+    return res.status(400).json({ message: "Provide between 1 and 100 endpoints." });
   }
 
+  let validated;
   try {
-    const values = [];
-    const placeholders = [];
-
-    endpoints.forEach((endpoint, index) => {
-      const offset = index * 5;
-
-      placeholders.push(
-        `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5})`
-      );
-
-      values.push(
-        userId,
-        endpoint.name,
-        endpoint.url,
-        endpoint.method || "GET",
-        endpoint.category || "General"
-      );
-    });
-
-    const sql = `
-      INSERT INTO endpoints
-      (user_id, name, url, method, category)
-      VALUES ${placeholders.join(", ")}
-    `;
-
-    const result = await db.query(sql, values);
-
-    return res.status(201).json({
-      message: `${result.rowCount} endpoints imported successfully`,
-    });
+    validated = endpoints.map((item) => ({
+      ...validateEndpoint(item),
+      auth: validateAuthConfig(item.auth),
+    }));
   } catch (error) {
-    console.error("Bulk import error:", error.message);
-
-    return res.status(500).json({
-      message: "Bulk import failed",
-      error: error.message,
-    });
+    return res.status(400).json({ message: error.message });
   }
-};
 
-// Public status page
-exports.getPublicStatus = async (req, res) => {
-  const userId = req.params.userId;
-
+  const client = await db.connect();
   try {
-    const result = await db.query(
-      `SELECT
-        id, name, url, method, category, status, response_time,
-        uptime_percentage, last_checked_at
-       FROM endpoints
-       WHERE user_id = $1
-       ORDER BY category ASC, name ASC`,
-      [userId]
-    );
-
-    const endpoints = result.rows;
-    const total = endpoints.length;
-    const down = endpoints.filter((item) => item.status === "DOWN").length;
-    const up = endpoints.filter((item) => item.status === "UP").length;
-
-    let overallStatus = "All Systems Operational";
-
-    if (total === 0) {
-      overallStatus = "No APIs Available";
-    } else if (down > 0) {
-      overallStatus = "Some Systems Are Down";
+    await client.query("BEGIN");
+    for (const endpoint of validated) {
+      const result = await client.query(
+        `INSERT INTO endpoints (user_id, name, url, method, category)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+        [req.user.id, endpoint.name, endpoint.url, endpoint.method, endpoint.category]
+      );
+      await saveAuthConfig(client, result.rows[0].id, req.user.id, endpoint.auth);
     }
-
-    return res.json({
-      overallStatus,
-      total,
-      up,
-      down,
-      endpoints,
-    });
+    await client.query("COMMIT");
+    return res.status(201).json({ message: `${validated.length} endpoints imported successfully` });
   } catch (error) {
-    console.error("Public status error:", error.message);
-
-    return res.status(500).json({
-      message: "Failed to fetch public status",
-      error: error.message,
-    });
+    await client.query("ROLLBACK");
+    console.error("Bulk import failed:", error.code || "database error");
+    return res.status(500).json({ message: "Bulk import failed." });
+  } finally {
+    client.release();
   }
 };
 
-// Get incidents belonging to the logged-in user
-exports.getIncidents = async (req, res) => {
-  const userId = req.user.id;
-
+exports.getPublicStatus = async (req, res) => {
   try {
     const result = await db.query(
-      `SELECT
-        incidents.*,
-        endpoints.name AS endpoint_name,
-        endpoints.url AS endpoint_url
+      `SELECT id, name, url, method, category, status, response_time,
+              uptime_percentage, last_checked_at
+       FROM endpoints WHERE user_id = $1 ORDER BY category ASC, name ASC`,
+      [req.params.userId]
+    );
+    const endpoints = result.rows.map((endpoint) => ({
+      ...endpoint,
+      url: sanitizeEndpointUrl(endpoint.url),
+    }));
+    const total = endpoints.length;
+    const down = endpoints.filter((item) => ["DOWN", "AUTH_FAILED"].includes(item.status)).length;
+    const up = endpoints.filter((item) => item.status === "UP").length;
+    let overallStatus = "All Systems Operational";
+    if (!total) overallStatus = "No APIs Available";
+    else if (down) overallStatus = "Some Systems Are Down";
+    return res.json({ overallStatus, total, up, down, endpoints });
+  } catch (error) {
+    console.error("Public status request failed:", error.code || "database error");
+    return res.status(500).json({ message: "Failed to fetch public status." });
+  }
+};
+
+exports.getIncidents = async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT incidents.*, endpoints.name AS endpoint_name, endpoints.url AS endpoint_url
        FROM incidents
        JOIN endpoints ON incidents.endpoint_id = endpoints.id
        WHERE endpoints.user_id = $1
        ORDER BY incidents.started_at DESC`,
-      [userId]
+      [req.user.id]
     );
-
-    return res.json(result.rows);
+    return res.json(result.rows.map((incident) => ({
+      ...incident,
+      endpoint_url: sanitizeEndpointUrl(incident.endpoint_url),
+    })));
   } catch (error) {
-    console.error("Get incidents error:", error.message);
-
-    return res.status(500).json({
-      message: "Failed to fetch incidents",
-      error: error.message,
-    });
+    console.error("Get incidents failed:", error.code || "database error");
+    return res.status(500).json({ message: "Failed to fetch incidents." });
   }
 };

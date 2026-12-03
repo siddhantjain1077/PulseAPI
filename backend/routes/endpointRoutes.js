@@ -13,9 +13,13 @@ const {
   checkEndpointNow,
   getEndpointById,
   getEndpointLogs,
+  updateEndpoint,
+  testEndpointAuth,
 } = require("../controllers/endpointController");
 
 router.get("/public-status/:userId", getPublicStatus);
+
+router.post("/test-auth", protect, testEndpointAuth);
 
 router.get("/incidents", protect, getIncidents);
 
@@ -30,6 +34,8 @@ router.get("/:id", protect, getEndpointById);
 router.post("/", protect, addEndpoint);
 
 router.get("/", protect, getEndpoints);
+
+router.put("/:id", protect, updateEndpoint);
 
 router.delete("/:id", protect, deleteEndpoint);
 

@@ -84,7 +84,7 @@ function Incidents() {
                   <td>{formatDate(incident.started_at)}</td>
                   <td>{formatDate(incident.resolved_at)}</td>
                   <td>{incident.duration_minutes == null ? "—" : `${incident.duration_minutes} min`}</td>
-                  <td className={incident.error_message ? "error-text" : "muted-cell"}>{incident.error_message || "—"}</td>
+                  <td className={incident.error_message ? "error-text" : "muted-cell"}>{incident.failure_type ? `${incident.failure_type.replaceAll("_", " ")} · ` : ""}{incident.error_message || "—"}</td>
                 </tr>)}
                 {!loading && !filteredIncidents.length && <tr><td colSpan="7"><div className="table-empty"><span className="empty-icon"><Icon name={incidents.length ? "search" : "check"} size={19} /></span><strong>{incidents.length ? "No matching incidents" : "No incidents recorded"}</strong><span>{incidents.length ? "Try another search or status filter." : "When an endpoint has an incident, it will be listed here."}</span></div></td></tr>}
               </tbody>

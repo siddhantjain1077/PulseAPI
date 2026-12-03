@@ -1,6 +1,28 @@
 const nodemailer = require("nodemailer");
 require("dotenv").config();
 
+const escapeHtml = (value) => String(value || "").replace(/[&<>"']/g, (character) => ({
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  "\"": "&quot;",
+  "'": "&#39;",
+}[character]));
+
+const safeEndpointUrl = (value) => {
+  try {
+    const url = new URL(value);
+    url.username = "";
+    url.password = "";
+    for (const key of url.searchParams.keys()) {
+      if (/(key|token|secret|auth|password|credential)/i.test(key)) url.searchParams.set(key, "[REDACTED]");
+    }
+    return escapeHtml(url.toString());
+  } catch {
+    return "[URL REDACTED]";
+  }
+};
+
 const sendDownAlertEmail = async (userEmail, endpoint, errorMessage) => {
   try {
     if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
@@ -27,11 +49,11 @@ const sendDownAlertEmail = async (userEmail, endpoint, errorMessage) => {
         <table border="1" cellpadding="8" cellspacing="0">
           <tr>
             <td><strong>API Name</strong></td>
-            <td>${endpoint.name}</td>
+            <td>${escapeHtml(endpoint.name)}</td>
           </tr>
           <tr>
             <td><strong>URL</strong></td>
-            <td>${endpoint.url}</td>
+            <td>${safeEndpointUrl(endpoint.url)}</td>
           </tr>
           <tr>
             <td><strong>Status</strong></td>
@@ -39,7 +61,7 @@ const sendDownAlertEmail = async (userEmail, endpoint, errorMessage) => {
           </tr>
           <tr>
             <td><strong>Error</strong></td>
-            <td>${errorMessage || "Unknown error"}</td>
+            <td>${escapeHtml(errorMessage || "Unknown error")}</td>
           </tr>
           <tr>
             <td><strong>Time</strong></td>

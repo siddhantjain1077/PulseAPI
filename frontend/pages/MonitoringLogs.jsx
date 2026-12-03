@@ -79,14 +79,14 @@ function MonitoringLogs() {
           </div>
           <div className="incident-filter-row">
             <label className="search-control"><Icon name="search" size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search logs…" aria-label="Search logs" /></label>
-            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter logs by status"><option value="ALL">All statuses</option><option value="UP">Operational</option><option value="DOWN">Down</option></select>
+            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter logs by status"><option value="ALL">All statuses</option><option value="UP">Operational</option><option value="AUTH_FAILED">Authentication failed</option><option value="DOWN">Down</option></select>
           </div>
           <div className="table-scroll">
             <table className="data-table">
-              <thead><tr><th>Checked at</th><th>Status</th><th>HTTP code</th><th>Response time</th><th>Error detail</th></tr></thead>
+              <thead><tr><th>Checked at</th><th>Status</th><th>HTTP code</th><th>Response time</th><th>Failure type / detail</th></tr></thead>
               <tbody>
                 {(loadingEndpoints || loadingLogs) && <tr><td colSpan="5"><div className="loading-line">Loading monitoring logs…</div></td></tr>}
-                {!loadingEndpoints && !loadingLogs && filteredLogs.map((log) => <tr key={log.id}><td>{formatDate(log.checked_at)}</td><td><StatusBadge status={log.status} /></td><td>{log.status_code ?? "—"}</td><td>{log.response_time == null ? "—" : `${log.response_time} ms`}</td><td className={log.error_message ? "error-text" : "muted-cell"}>{log.error_message || "—"}</td></tr>)}
+                {!loadingEndpoints && !loadingLogs && filteredLogs.map((log) => <tr key={log.id}><td>{formatDate(log.checked_at)}</td><td><StatusBadge status={log.status} /></td><td>{log.status_code ?? "—"}</td><td>{log.response_time == null ? "—" : `${log.response_time} ms`}</td><td className={log.error_message ? "error-text" : "muted-cell"}>{log.failure_type ? `${log.failure_type.replaceAll("_", " ")} · ` : ""}{log.error_message || "—"}</td></tr>)}
                 {!loadingEndpoints && !loadingLogs && !filteredLogs.length && <tr><td colSpan="5"><div className="table-empty"><span className="empty-icon"><Icon name={endpoints.length ? "activity" : "api"} size={19} /></span><strong>{!endpoints.length ? "No APIs to inspect" : logs.length ? "No matching checks" : "No checks recorded yet"}</strong><span>{!endpoints.length ? "Add an endpoint to begin monitoring." : logs.length ? "Adjust your search or filters." : "Monitoring records appear after the first check."}</span>{!endpoints.length && <Link to="/add-endpoint" className="button button-primary button-small">Add API</Link>}</div></td></tr>}
               </tbody>
             </table>
