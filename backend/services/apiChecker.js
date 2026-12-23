@@ -2,10 +2,50 @@ const cron = require("node-cron");
 const db = require("../config/db");
 const { sendDownAlertEmail } = require("./emailService");
 const { decryptAuthConfig, probeEndpoint } = require("./endpointAuth");
+const { recordFailure, resolveIncidents } = require("./incidentService");
+const { evaluateEndpoint } = require("./anomalyDetector");
 
-const checkSingleEndpoint = async (endpoint) => {
+const CHECK_CONCURRENCY = 5;
+const FAILED_STATUSES = ["DOWN", "AUTH_FAILED"];
+
+// A manual check during a scheduled one joins it instead of racing it.
+const inFlight = new Map();
+let incidentListener = null;
+let lastRun = null;
+
+/** Called with ({ endpoint, incident }) after each failed check. Must not throw or block. */
+const onIncident = (listener) => { incidentListener = listener; };
+
+const checkSingleEndpoint = (endpoint) => {
+  const key = String(endpoint.id);
+  if (!inFlight.has(key)) {
+    inFlight.set(key, runCheck(endpoint).finally(() => inFlight.delete(key)));
+  }
+  return inFlight.get(key);
+};
+
+const classify = (result) => {
+  const { statusCode } = result;
+  if (statusCode === 401 || statusCode === 403) {
+    return { status: "AUTH_FAILED", failureType: "AUTHENTICATION", errorMessage: result.message };
+  }
+  if (statusCode >= 200 && statusCode < 400) {
+    return { status: "UP", failureType: null, errorMessage: null };
+  }
+  const failureTypes = { timeout: "TIMEOUT", network_error: "NETWORK", invalid_target: "TARGET_REJECTED" };
+  return {
+    status: "DOWN",
+    failureType: failureTypes[result.result] || "HTTP",
+    errorMessage: result.message || "API request failed.",
+  };
+};
+
+const runCheck = async (endpoint) => {
   const startTime = Date.now();
   const previousStatus = endpoint.status;
+  let outcome;
+  let statusCode = null;
+  let responseTime;
 
   try {
     const authResult = await db.query(
@@ -22,66 +62,61 @@ const checkSingleEndpoint = async (endpoint) => {
       url: endpoint.url,
       method: endpoint.method || "GET",
       auth,
+      headers: endpoint.request_headers || {},
+      body: endpoint.request_body || undefined,
+      timeoutMs: endpoint.timeout_ms || undefined,
     });
-    const responseTime = Date.now() - startTime;
-    const statusCode = result.statusCode;
-    const isAuthFailure = statusCode === 401 || statusCode === 403;
-    const isReachable = statusCode >= 200 && statusCode < 400;
-    const status = isAuthFailure ? "AUTH_FAILED" : isReachable ? "UP" : "DOWN";
-    const failureType = isAuthFailure
-      ? "AUTHENTICATION"
-      : isReachable
-        ? null
-        : result.result === "timeout"
-          ? "TIMEOUT"
-          : result.result === "network_error"
-            ? "NETWORK"
-            : result.result === "invalid_target"
-              ? "TARGET_REJECTED"
-              : "HTTP";
-    const errorMessage = isAuthFailure
-      ? result.message
-      : isReachable
-        ? null
-        : result.message || "API request failed.";
-
-    await saveApiLog(endpoint.id, status, responseTime, statusCode, errorMessage, failureType);
-    await updateAuthenticationStatus(endpoint.id, endpoint.user_id, auth.type, status, result.result);
-    await updateEndpointStatus(endpoint.id, status, responseTime);
-
-    if (status === "UP" && ["DOWN", "AUTH_FAILED"].includes(previousStatus)) {
-      await resolveIncident(endpoint.id);
-    }
-
-    if (status !== "UP") {
-      await createIncident(endpoint.id, endpoint.name, errorMessage, failureType);
-      if (!["DOWN", "AUTH_FAILED"].includes(previousStatus)) {
-        await sendAlertToUser(endpoint, errorMessage);
-      }
-    }
+    responseTime = Date.now() - startTime;
+    statusCode = result.statusCode;
+    outcome = classify(result);
+    await updateAuthenticationStatus(endpoint.id, endpoint.user_id, auth.type, outcome.status, result.result);
   } catch (error) {
-    const responseTime = Date.now() - startTime;
     const targetRejected = error.code === "INVALID_ENDPOINT_TARGET";
-    const errorMessage = targetRejected
-      ? error.message
-      : "The monitoring check could not be completed safely.";
-    await saveApiLog(endpoint.id, "DOWN", responseTime, null, errorMessage, targetRejected ? "TARGET_REJECTED" : "CONFIGURATION");
-    await updateEndpointStatus(endpoint.id, "DOWN", responseTime);
-    await createIncident(endpoint.id, endpoint.name, errorMessage, "CONFIGURATION");
-    if (!["DOWN", "AUTH_FAILED"].includes(previousStatus)) {
-      await sendAlertToUser(endpoint, errorMessage);
-    }
+    responseTime ??= Date.now() - startTime;
+    outcome ??= {
+      status: "DOWN",
+      failureType: targetRejected ? "TARGET_REJECTED" : "CONFIGURATION",
+      errorMessage: targetRejected ? error.message : "The monitoring check could not be completed safely.",
+    };
     console.error(`Endpoint check ${endpoint.id} failed:`, error.code || "configuration error");
+  }
+
+  const { status, failureType, errorMessage } = outcome;
+  const logId = await saveApiLog(endpoint.id, status, responseTime, statusCode, errorMessage, failureType);
+  await updateEndpointStatus(endpoint.id, status, responseTime);
+
+  if (status === "UP") {
+    if (FAILED_STATUSES.includes(previousStatus)) await resolveIncidents(endpoint.id);
+  } else {
+    const incident = await recordFailure({
+      endpointId: endpoint.id,
+      endpointName: endpoint.name,
+      errorMessage,
+      failureType,
+      statusCode,
+      logId,
+    });
+    if (!FAILED_STATUSES.includes(previousStatus)) await sendAlertToUser(endpoint, errorMessage);
+    if (incident && incidentListener) incidentListener({ endpoint, incident });
+  }
+
+  // Analysis is a bonus: it must never affect the check that was just recorded.
+  try {
+    await evaluateEndpoint(endpoint);
+  } catch (error) {
+    console.error(`Anomaly detection for endpoint ${endpoint.id} failed:`, error.code || error.message);
   }
 };
 
 const saveApiLog = async (endpointId, status, responseTime, statusCode, errorMessage, failureType) => {
-  await db.query(
+  const { rows } = await db.query(
     `INSERT INTO api_logs
       (endpoint_id, status, response_time, status_code, error_message, failure_type)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING id`,
     [endpointId, status, responseTime, statusCode, errorMessage, failureType]
   );
+  return rows[0]?.id ?? null;
 };
 
 const updateEndpointStatus = async (endpointId, status, responseTime) => {
@@ -128,81 +163,56 @@ const calculateUptime = async (endpointId) => {
   return Number(((upChecks / totalChecks) * 100).toFixed(2));
 };
 
-const createIncident = async (endpointId, endpointName, errorMessage, failureType) => {
-  const existing = await db.query(
-    `SELECT id FROM incidents
-     WHERE endpoint_id = $1 AND status = 'ONGOING'
-     LIMIT 1`,
-    [endpointId]
-  );
-  if (existing.rows.length) {
-    await db.query(
-      `UPDATE incidents
-       SET title = $1, error_message = $2, failure_type = $3
-       WHERE id = $4`,
-      [
-        failureType === "AUTHENTICATION"
-          ? `${endpointName} authentication failed`
-          : `${endpointName} is DOWN`,
-        errorMessage,
-        failureType,
-        existing.rows[0].id,
-      ]
-    );
-    return;
-  }
-  await db.query(
-    `INSERT INTO incidents (endpoint_id, title, status, error_message, failure_type)
-     VALUES ($1, $2, 'ONGOING', $3, $4)`,
-    [
-      endpointId,
-      failureType === "AUTHENTICATION"
-        ? `${endpointName} authentication failed`
-        : `${endpointName} is DOWN`,
-      errorMessage,
-      failureType,
-    ]
-  );
-};
-
-const resolveIncident = async (endpointId) => {
-  await db.query(
-    `UPDATE incidents
-     SET status = 'RESOLVED',
-         resolved_at = NOW(),
-         duration_minutes = FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) / 60)::INTEGER
-     WHERE endpoint_id = $1 AND status = 'ONGOING'`,
-    [endpointId]
-  );
-};
-
 const sendAlertToUser = async (endpoint, errorMessage) => {
-  const result = await db.query("SELECT email FROM users WHERE id = $1", [endpoint.user_id]);
+  const result = await db.query("SELECT email FROM users WHERE id = $1 AND email_alerts", [endpoint.user_id]);
   if (!result.rows.length) return;
   await sendDownAlertEmail(result.rows[0].email, endpoint, errorMessage);
 };
 
-const checkAllEndpoints = async () => {
+const checkDueEndpoints = async () => {
   try {
-    const result = await db.query("SELECT * FROM endpoints");
-    console.log(`Checking ${result.rows.length} endpoints...`);
-    for (const endpoint of result.rows) {
-      try {
-        await checkSingleEndpoint(endpoint);
-      } catch (error) {
-        console.error(`Failed to check endpoint ${endpoint.id}:`, error.code || "monitoring error");
+    // The 30-second allowance absorbs the time the previous check took, so a
+    // one-minute interval is not skipped every other tick.
+    const { rows } = await db.query(
+      `SELECT * FROM endpoints
+       WHERE monitoring_enabled
+         AND (last_checked_at IS NULL
+              OR last_checked_at <= NOW() - make_interval(secs => check_interval_seconds - 30))
+       ORDER BY last_checked_at ASC NULLS FIRST`
+    );
+    const queue = [...rows];
+    const worker = async () => {
+      for (let endpoint = queue.shift(); endpoint; endpoint = queue.shift()) {
+        try {
+          await checkSingleEndpoint(endpoint);
+        } catch (error) {
+          console.error(`Failed to check endpoint ${endpoint.id}:`, error.code || "monitoring error");
+        }
       }
-    }
-    console.log("Endpoint check completed");
+    };
+    await Promise.all(Array.from({ length: CHECK_CONCURRENCY }, worker));
+    lastRun = new Date();
+    if (rows.length) console.log(`Checked ${rows.length} endpoints`);
   } catch (error) {
     console.error("Failed to fetch endpoints for checking:", error.code || "database error");
   }
 };
 
 const startApiChecker = () => {
-  console.log("API checker started");
-  cron.schedule("* * * * *", () => checkAllEndpoints());
-  checkAllEndpoints();
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await checkDueEndpoints();
+    } finally {
+      running = false;
+    }
+  };
+  cron.schedule("* * * * *", tick);
+  tick();
 };
 
-module.exports = { startApiChecker, checkSingleEndpoint };
+const getLastRun = () => lastRun;
+
+module.exports = { startApiChecker, checkSingleEndpoint, checkDueEndpoints, onIncident, getLastRun };

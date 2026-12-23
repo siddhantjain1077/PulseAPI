@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const dns = require("dns").promises;
 const net = require("net");
 const axios = require("axios");
+const { SENSITIVE_NAME } = require("../utils/redact");
 
 const AUTH_TYPES = new Set([
   "NONE",
@@ -251,10 +252,31 @@ const resolvePublicHost = async (hostname) => {
   return records;
 };
 
-const buildRequestConfig = (url, method, auth, resolvedAddresses) => {
+const validateRequestHeaders = (input) => {
+  if (input == null) return {};
+  if (typeof input !== "object" || Array.isArray(input)) throw authValidationError("Request headers must be an object of names and values.");
+  const entries = Object.entries(input);
+  if (entries.length > 20) throw authValidationError("Add at most 20 request headers.");
+  const headers = {};
+  for (const [name, value] of entries) {
+    const header = validateHeader(name, value);
+    if (SENSITIVE_NAME.test(header.name)) {
+      throw authValidationError(`Set "${header.name}" under Authentication, where it is encrypted.`);
+    }
+    headers[header.name] = header.value;
+  }
+  return headers;
+};
+
+const buildRequestConfig = (url, method, auth, resolvedAddresses, request = {}) => {
   const target = new URL(url);
   const normalizedAuth = validateAuthConfig(auth);
-  const headers = { Accept: "*/*" };
+  const headers = { Accept: "*/*", ...request.headers };
+  const normalizedMethod = String(method || "GET").toUpperCase();
+  const sendsBody = Boolean(request.body) && ["POST", "PUT", "PATCH", "DELETE"].includes(normalizedMethod);
+  if (sendsBody && !Object.keys(headers).some((name) => name.toLowerCase() === "content-type")) {
+    headers["Content-Type"] = "application/json";
+  }
 
   if (normalizedAuth.type === "API_KEY_HEADER") {
     headers[normalizedAuth.headerName] = normalizedAuth.value;
@@ -275,10 +297,11 @@ const buildRequestConfig = (url, method, auth, resolvedAddresses) => {
   }
 
   return {
-    method: String(method || "GET").toUpperCase(),
+    method: normalizedMethod,
     url: target.toString(),
     headers,
-    timeout: REQUEST_TIMEOUT_MS,
+    ...(sendsBody ? { data: request.body } : {}),
+    timeout: request.timeoutMs || REQUEST_TIMEOUT_MS,
     maxRedirects: 0,
     maxContentLength: MAX_RESPONSE_BYTES,
     maxBodyLength: MAX_RESPONSE_BYTES,
@@ -339,7 +362,7 @@ const classifyResponse = (statusCode) => {
   return { success: false, result: "http_error", message: `The API responded with HTTP ${statusCode}. Only a 2xx response counts as a successful test.` };
 };
 
-const probeEndpoint = async ({ url, method, auth }) => {
+const probeEndpoint = async ({ url, method, auth, headers, body, timeoutMs = REQUEST_TIMEOUT_MS }) => {
   let validated;
   try {
     validated = await validateTarget(url, method, auth);
@@ -357,12 +380,13 @@ const probeEndpoint = async ({ url, method, auth }) => {
       validated.target,
       validated.method,
       validated.auth,
-      validated.addresses
+      validated.addresses,
+      { headers, body, timeoutMs }
     ));
     return { ...classifyResponse(response.status), statusCode: response.status };
   } catch (error) {
     if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") {
-      return { success: false, result: "timeout", statusCode: null, message: "The API request timed out after 10 seconds." };
+      return { success: false, result: "timeout", statusCode: null, message: `The API request timed out after ${timeoutMs / 1000} seconds.` };
     }
     if (error.code === "ERR_FR_MAX_BODY_LENGTH_EXCEEDED" || error.code === "ERR_BAD_RESPONSE") {
       return { success: false, result: "response_error", statusCode: null, message: "The API response exceeded the monitoring limit." };
@@ -388,6 +412,7 @@ const getPublicAuthMetadata = (config, testStatus, testedAt) => {
 
 module.exports = {
   validateAuthConfig,
+  validateRequestHeaders,
   mergeAuthConfig,
   encryptAuthConfig,
   decryptAuthConfig,
