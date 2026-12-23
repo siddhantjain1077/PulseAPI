@@ -1,95 +1,67 @@
-
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 const db = require("./db");
 
+const MIGRATIONS_DIR = path.resolve(__dirname, "../migrations");
+// Arbitrary constant: stops two instances migrating at once during a rolling deploy.
+const LOCK_ID = 727310;
+
+const checksum = (sql) =>
+  crypto.createHash("sha256").update(sql.replace(/\r\n/g, "\n")).digest("hex");
+
+const loadMigrations = () =>
+  fs
+    .readdirSync(MIGRATIONS_DIR)
+    .filter((file) => /^\d+_.+\.sql$/.test(file))
+    .sort()
+    .map((file) => ({ file, sql: fs.readFileSync(path.join(MIGRATIONS_DIR, file), "utf8") }));
+
+/**
+ * Applies pending migrations in order, each in its own transaction.
+ * A failed migration is rolled back and stops startup; nothing is ever dropped.
+ */
 const initDatabase = async () => {
-  const queries = [
-    `CREATE TABLE IF NOT EXISTS users (
-      id SERIAL PRIMARY KEY,
-      name VARCHAR(100) NOT NULL,
-      email VARCHAR(150) UNIQUE NOT NULL,
-      password VARCHAR(255) NOT NULL,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )`,
-
-    `CREATE TABLE IF NOT EXISTS endpoints (
-      id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL,
-      name VARCHAR(100) NOT NULL,
-      url VARCHAR(500) NOT NULL,
-      method VARCHAR(10) DEFAULT 'GET',
-      category VARCHAR(100) DEFAULT 'General',
-      status VARCHAR(20) DEFAULT 'UNKNOWN',
-      response_time INTEGER DEFAULT 0,
-      uptime_percentage NUMERIC(5,2) DEFAULT 100.00,
-      last_checked_at TIMESTAMP NULL,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-    )`,
-
-    `CREATE TABLE IF NOT EXISTS api_logs (
-      id SERIAL PRIMARY KEY,
-      endpoint_id INTEGER NOT NULL,
-      status VARCHAR(20) NOT NULL,
-      response_time INTEGER,
-      status_code INTEGER,
-      error_message TEXT,
-      checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (endpoint_id) REFERENCES endpoints(id) ON DELETE CASCADE
-    )`,
-
-    `CREATE TABLE IF NOT EXISTS endpoint_auth (
-      endpoint_id INTEGER PRIMARY KEY,
-      user_id INTEGER NOT NULL,
-      auth_type VARCHAR(30) NOT NULL,
-      encrypted_config TEXT NOT NULL,
-      last_test_status VARCHAR(30) DEFAULT 'NOT_TESTED',
-      last_tested_at TIMESTAMP NULL,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (endpoint_id) REFERENCES endpoints(id) ON DELETE CASCADE,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-    )`,
-
-    `CREATE TABLE IF NOT EXISTS incidents (
-      id SERIAL PRIMARY KEY,
-      endpoint_id INTEGER NOT NULL,
-      title VARCHAR(255) NOT NULL,
-      status VARCHAR(50) DEFAULT 'ONGOING',
-      started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      resolved_at TIMESTAMP NULL,
-      duration_minutes INTEGER DEFAULT NULL,
-      error_message TEXT,
-      FOREIGN KEY (endpoint_id) REFERENCES endpoints(id) ON DELETE CASCADE
-    )`,
-
-    `ALTER TABLE api_logs
-      ADD COLUMN IF NOT EXISTS failure_type VARCHAR(30) NULL`,
-
-    `ALTER TABLE incidents
-      ADD COLUMN IF NOT EXISTS failure_type VARCHAR(30) NULL`,
-
-    `CREATE INDEX IF NOT EXISTS idx_endpoint_auth_user_id
-      ON endpoint_auth(user_id)`,
-
-    `CREATE INDEX IF NOT EXISTS idx_endpoints_user_id
-      ON endpoints(user_id)`,
-
-    `CREATE INDEX IF NOT EXISTS idx_api_logs_endpoint_id
-      ON api_logs(endpoint_id)`,
-
-    `CREATE INDEX IF NOT EXISTS idx_incidents_endpoint_id
-      ON incidents(endpoint_id)`
-  ];
-
+  const client = await db.connect();
   try {
-    for (const query of queries) {
-      await db.query(query);
-    }
+    await client.query("SELECT pg_advisory_lock($1)", [LOCK_ID]);
+    await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      name VARCHAR(200) PRIMARY KEY,
+      checksum CHAR(64) NOT NULL,
+      applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+    const applied = new Map(
+      (await client.query("SELECT name, checksum FROM schema_migrations")).rows
+        .map((row) => [row.name, row.checksum])
+    );
 
-    console.log("PostgreSQL database tables initialized successfully.");
-  } catch (error) {
-    console.error("Database initialization failed:", error.message);
-    throw error;
+    for (const { file, sql } of loadMigrations()) {
+      if (applied.has(file)) {
+        if (applied.get(file) !== checksum(sql)) {
+          console.warn(`Migration ${file} was edited after it was applied. Add a new migration instead.`);
+        }
+        continue;
+      }
+      await client.query("BEGIN");
+      try {
+        for (const statement of splitStatements(sql)) await client.query(statement);
+        await client.query("INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)", [file, checksum(sql)]);
+        await client.query("COMMIT");
+        console.log(`Applied migration ${file}`);
+      } catch (error) {
+        await client.query("ROLLBACK");
+        console.error(`Migration ${file} failed and was rolled back:`, error.message);
+        throw error;
+      }
+    }
+  } finally {
+    await client.query("SELECT pg_advisory_unlock($1)", [LOCK_ID]).catch(() => {});
+    client.release();
   }
 };
+
+// Migrations are plain DDL: no function bodies, and no semicolons inside string literals.
+const splitStatements = (sql) =>
+  sql.replace(/^\s*--.*$/gm, "").split(";").map((part) => part.trim()).filter(Boolean);
 
 module.exports = initDatabase;

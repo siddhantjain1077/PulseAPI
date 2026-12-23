@@ -1,5 +1,4 @@
-
-const { Pool } = require("pg");
+const { Pool, types } = require("pg");
 const path = require("path");
 const fs = require("fs");
 
@@ -12,6 +11,9 @@ if (fs.existsSync(localEnvPath)) {
 } else {
   require("dotenv").config();
 }
+
+// Columns are TIMESTAMP without a zone and hold UTC. Parse them as UTC wherever the server runs.
+types.setTypeParser(types.builtins.TIMESTAMP, (value) => new Date(`${value.replace(" ", "T")}Z`));
 
 if (!process.env.DATABASE_URL) {
   throw new Error(
