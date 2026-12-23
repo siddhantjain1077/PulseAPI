@@ -1,157 +1,55 @@
 import { lazy, Suspense } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes } from "react-router-dom";
+import AppShell from "../components/AppShell";
 
 const Login = lazy(() => import("../pages/Login"));
 const Register = lazy(() => import("../pages/Register"));
 const Dashboard = lazy(() => import("../pages/Dashboard"));
+const Endpoints = lazy(() => import("../pages/Endpoints"));
 const AddEndpoint = lazy(() => import("../pages/AddEndpoint"));
 const BulkImport = lazy(() => import("../pages/BulkImport"));
-const Incidents = lazy(() => import("../pages/Incidents"));
-const PublicStatus = lazy(() => import("../pages/PublicStatus"));
 const EndpointDetails = lazy(() => import("../pages/EndpointDetails"));
+const ApiKeys = lazy(() => import("../pages/ApiKeys"));
+const Monitoring = lazy(() => import("../pages/Monitoring"));
 const MonitoringLogs = lazy(() => import("../pages/MonitoringLogs"));
+const Incidents = lazy(() => import("../pages/Incidents"));
+const IncidentDetails = lazy(() => import("../pages/IncidentDetails"));
+const Assistant = lazy(() => import("../pages/Assistant"));
+const Reports = lazy(() => import("../pages/Reports"));
 const Settings = lazy(() => import("../pages/Settings"));
+const PublicStatus = lazy(() => import("../pages/PublicStatus"));
 
-function ProtectedRoute({ children }) {
-  const token = localStorage.getItem("token");
-
-  if (!token) {
-    return <Navigate to="/login" replace />;
-  }
-
-  return children;
-}
-
-function PublicRoute({ children }) {
-  const token = localStorage.getItem("token");
-
-  if (token) {
-    return <Navigate to="/dashboard" replace />;
-  }
-
-  return children;
-}
+const isSignedIn = () => Boolean(localStorage.getItem("token"));
+const RequireSession = () => (isSignedIn() ? <AppShell /> : <Navigate to="/login" replace />);
+const SignedOutOnly = () => (isSignedIn() ? <Navigate to="/dashboard" replace /> : <Outlet />);
 
 function App() {
-  const token = localStorage.getItem("token");
-
   return (
-    <Suspense fallback={<div className="loading-line">Loading PulseAPI…</div>}>
-    <Routes>
-      <Route
-        path="/"
-        element={
-          token ? (
-            <Navigate to="/dashboard" replace />
-          ) : (
-            <Navigate to="/login" replace />
-          )
-        }
-      />
-
-      <Route
-        path="/login"
-        element={
-          <PublicRoute>
-            <Login />
-          </PublicRoute>
-        }
-      />
-
-      <Route
-        path="/register"
-        element={
-          <PublicRoute>
-            <Register />
-          </PublicRoute>
-        }
-      />
-
-      <Route
-        path="/dashboard"
-        element={
-          <ProtectedRoute>
-            <Dashboard />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route
-        path="/add-endpoint"
-        element={
-          <ProtectedRoute>
-            <AddEndpoint />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route
-        path="/bulk-import"
-        element={
-          <ProtectedRoute>
-            <BulkImport />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route
-        path="/incidents"
-        element={
-          <ProtectedRoute>
-            <Incidents />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route
-        path="/logs"
-        element={
-          <ProtectedRoute>
-            <MonitoringLogs />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route
-        path="/settings"
-        element={
-          <ProtectedRoute>
-            <Settings />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route
-        path="/endpoint/:id"
-        element={
-          <ProtectedRoute>
-            <EndpointDetails />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route
-        path="/endpoint/:id/edit"
-        element={
-          <ProtectedRoute>
-            <AddEndpoint />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route path="/status/:userId" element={<PublicStatus />} />
-
-      <Route
-        path="*"
-        element={
-          token ? (
-            <Navigate to="/dashboard" replace />
-          ) : (
-            <Navigate to="/login" replace />
-          )
-        }
-      />
-    </Routes>
+    <Suspense fallback={null}>
+      <Routes>
+        <Route element={<SignedOutOnly />}>
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+        </Route>
+        <Route element={<RequireSession />}>
+          <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/endpoints" element={<Endpoints />} />
+          <Route path="/add-endpoint" element={<AddEndpoint />} />
+          <Route path="/bulk-import" element={<BulkImport />} />
+          <Route path="/endpoint/:id" element={<EndpointDetails />} />
+          <Route path="/endpoint/:id/edit" element={<AddEndpoint />} />
+          <Route path="/api-keys" element={<ApiKeys />} />
+          <Route path="/monitoring" element={<Monitoring />} />
+          <Route path="/logs" element={<MonitoringLogs />} />
+          <Route path="/incidents" element={<Incidents />} />
+          <Route path="/incidents/:id" element={<IncidentDetails />} />
+          <Route path="/assistant" element={<Assistant />} />
+          <Route path="/reports" element={<Reports />} />
+          <Route path="/settings" element={<Settings />} />
+        </Route>
+        <Route path="/status/:userId" element={<PublicStatus />} />
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      </Routes>
     </Suspense>
   );
 }

@@ -1,164 +1,121 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { CheckCircle2, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
+import CheckStrip from "../components/CheckStrip";
+import { ErrorRateChart, LatencyChart } from "../components/charts";
+import { AnomalyRows, ErrorTable, IncidentRows } from "../components/lists";
+import { Alert, ConfirmDialog, EmptyState, PageHeader, Panel, RangePicker, SkeletonRows, Spinner, Stats, StatusBadge, Time } from "../components/ui";
+import useApi from "../hooks/useApi";
+import useRange from "../hooks/useRange";
+import API, { errorMessage } from "../services/api";
+import { formatDate, formatMs, formatPercent, RANGE_LABELS } from "../services/format";
 
-import Navbar from "../components/Navbar";
-import Icon from "../components/Icon";
-import StatusBadge from "../components/StatusBadge";
-import API from "../services/api";
+const AUTH = { NONE: "None", API_KEY_HEADER: "API key in a header", API_KEY_QUERY: "API key in the query string", BEARER: "Bearer token", BASIC: "Basic", CUSTOM_HEADERS: "Custom headers" };
 
 function EndpointDetails() {
   const { id } = useParams();
-  const [endpoint, setEndpoint] = useState(null);
-  const [logs, setLogs] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [checking, setChecking] = useState(false);
+  const navigate = useNavigate();
+  const [range, setRange] = useRange();
+  const { data: endpoint, error, setData, reload } = useApi(`/endpoints/${id}`, { refreshMs: 60000 });
+  const { data: logs, reload: reloadLogs } = useApi(`/endpoints/${id}/logs`, { refreshMs: 60000 });
+  const { data: analytics, error: analyticsError, loading, reload: reloadAnalytics } = useApi(`/analytics/endpoints/${id}?range=${range}`, { refreshMs: 60000 });
+  const [busy, setBusy] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [confirming, setConfirming] = useState(false);
 
-  const fetchEndpointDetails = useCallback(async () => {
+  const act = async (name, request) => {
+    setBusy(name);
+    setActionError("");
     try {
-      const [endpointResponse, logsResponse] = await Promise.all([
-        API.get(`/endpoints/${id}`),
-        API.get(`/endpoints/${id}/logs`),
-      ]);
-      setEndpoint(endpointResponse.data);
-      setLogs(logsResponse.data);
-      setError("");
+      const { data } = await request();
+      setData({ ...endpoint, ...(data.endpoint || data) });
+      reloadLogs();
+      reloadAnalytics();
     } catch (requestError) {
-      console.error("Failed to fetch endpoint details:", requestError);
-      setError(requestError.response?.data?.message || "Endpoint details could not be loaded.");
+      setActionError(errorMessage(requestError));
     } finally {
-      setLoading(false);
+      setBusy("");
     }
-  }, [id]);
-
-  useEffect(() => {
-    let active = true;
-    const loadEndpoint = async () => {
-      try {
-        const [endpointResponse, logsResponse] = await Promise.all([
-          API.get(`/endpoints/${id}`),
-          API.get(`/endpoints/${id}/logs`),
-        ]);
-        if (active) {
-          setEndpoint(endpointResponse.data);
-          setLogs(logsResponse.data);
-          setError("");
-        }
-      } catch (requestError) {
-        console.error("Failed to fetch endpoint details:", requestError);
-        if (active) setError(requestError.response?.data?.message || "Endpoint details could not be loaded.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    loadEndpoint();
-    return () => { active = false; };
-  }, [id]);
-
-  const checkNow = async () => {
-    setChecking(true);
-    setError("");
+  };
+  const remove = async () => {
+    setBusy("delete");
+    setActionError("");
     try {
-      const response = await API.post(`/endpoints/${id}/check-now`);
-      setEndpoint(response.data.endpoint);
-      const logResponse = await API.get(`/endpoints/${id}/logs`);
-      setLogs(logResponse.data);
+      await API.delete(`/endpoints/${id}`);
+      navigate("/endpoints");
     } catch (requestError) {
-      console.error("Failed to check endpoint:", requestError);
-      setError(requestError.response?.data?.message || "The endpoint check failed.");
-    } finally {
-      setChecking(false);
+      setActionError(errorMessage(requestError));
+      setBusy("");
     }
   };
 
-  const chartData = useMemo(() => [...logs].reverse().map((log) => ({
-    time: log.checked_at ? new Date(log.checked_at).toLocaleString() : "—",
-    responseTime: log.response_time == null ? null : Number(log.response_time),
-  })), [logs]);
-  const formatDate = (dateValue) => dateValue ? new Date(dateValue).toLocaleString() : "—";
-
-  if (loading) {
-    return <Navbar title="API details"><main className="page-content"><div className="loading-line">Loading endpoint details…</div></main></Navbar>;
-  }
-
   if (!endpoint) {
     return (
-      <Navbar title="API details">
-        <main className="page-content">
-          <div className="page-heading"><div><h1>Endpoint unavailable</h1><p>{error || "This endpoint could not be found."}</p></div><Link to="/dashboard#endpoints" className="button button-secondary">Back to APIs</Link></div>
-          {error && <div className="inline-alert" role="alert">{error}<button onClick={fetchEndpointDetails}>Try again</button></div>}
-        </main>
-      </Navbar>
+      <div className="page">
+        <PageHeader title="Endpoint" back={{ to: "/endpoints", label: "API Endpoints" }} />
+        {error ? <Alert onRetry={reload}>{error}</Alert> : <Panel flush><SkeletonRows count={6} /></Panel>}
+      </div>
     );
   }
 
+  const { current, series, incidents, anomalies, errors } = analytics || {};
+  const strip = logs && [...logs].slice(0, 60).reverse().map((log) => ({ status: log.status, ms: log.response_time, at: log.checked_at }));
   return (
-    <Navbar title={endpoint.name} eyebrow="Monitored APIs">
-      <main className="page-content">
-        <div className="page-heading">
-          <div>
-            <div className="breadcrumb"><Link to="/dashboard">Workspace</Link><Icon name="chevron" size={13} /><Link to="/dashboard#endpoints">Monitored APIs</Link><Icon name="chevron" size={13} /><strong>Details</strong></div>
-            <h1>{endpoint.name}</h1>
-            <p className="endpoint-url-line">{endpoint.method} · {endpoint.url}</p>
+    <div className="page">
+      <PageHeader title={endpoint.name} description={<span className="mono">{endpoint.method} {endpoint.url}</span>} back={{ to: "/endpoints", label: "API Endpoints" }}>
+        <button type="button" className="button" disabled={Boolean(busy)} onClick={() => act("toggle", () => API.put(`/endpoints/${id}`, { monitoring_enabled: !endpoint.monitoring_enabled }))}>{endpoint.monitoring_enabled ? <Pause size={15} aria-hidden /> : <Play size={15} aria-hidden />}{endpoint.monitoring_enabled ? "Pause" : "Resume"}</button>
+        <Link className="button" to={`/endpoint/${id}/edit`}><Pencil size={15} aria-hidden />Edit</Link>
+        <button type="button" className="button" onClick={() => { setActionError(""); setConfirming(true); }}><Trash2 size={15} aria-hidden />Delete</button>
+        <button type="button" className="button button-primary" disabled={Boolean(busy)} onClick={() => act("check", () => API.post(`/endpoints/${id}/check-now`))}>{busy === "check" ? <Spinner /> : <RefreshCw size={15} aria-hidden />}{busy === "check" ? "Checking" : "Check now"}</button>
+      </PageHeader>
+      <div className="stack">
+        {actionError && !confirming && <Alert>{actionError}</Alert>}
+        {endpoint.auth_test_status === "UNREADABLE" && <Alert>The saved credentials can no longer be decrypted, so checks cannot sign in. Edit the endpoint and enter them again.</Alert>}
+        <Panel title="Recent checks" description="Oldest to newest. Taller bars took longer." actions={<><StatusBadge status={endpoint.monitoring_enabled ? endpoint.status : "PAUSED"} /><Time value={endpoint.last_checked_at} /></>}>
+          <CheckStrip checks={strip} large />
+        </Panel>
+        <div className="actions" style={{ justifyContent: "space-between" }}><h2>Performance, {RANGE_LABELS[range]}</h2><RangePicker value={range} onChange={setRange} /></div>
+        {analyticsError && <Alert onRetry={reloadAnalytics}>{analyticsError}</Alert>}
+        <Stats loading={loading} items={[
+          { label: "Uptime", value: formatPercent(current?.uptime) },
+          { label: "Average response", value: formatMs(current?.avgResponseMs) },
+          { label: "95th percentile", value: formatMs(current?.p95ResponseMs) },
+          { label: "Error rate", value: formatPercent(current?.errorRate) },
+          { label: "Checks run", value: current?.checks?.toLocaleString(), note: current && `${current.failures} failed` },
+        ]} />
+        <div className="grid-2"><LatencyChart data={series} range={range} loading={loading} /><ErrorRateChart data={series} range={range} loading={loading} /></div>
+        <div className="grid-main">
+          <div className="stack">
+            <Panel title="Incidents" flush>{!analytics ? <SkeletonRows count={3} /> : incidents.length ? <IncidentRows incidents={incidents} showEndpoint={false} /> : <EmptyState icon={CheckCircle2} title="No incidents">Nothing failed in this period.</EmptyState>}</Panel>
+            {anomalies?.length > 0 && <Panel title="Unusual behaviour" description="Compared with this endpoint's own history" flush><AnomalyRows anomalies={anomalies} showEndpoint={false} /></Panel>}
+            {errors?.length > 0 && <Panel title="Failures by type" flush><ErrorTable errors={errors} /></Panel>}
+            <Panel title="Check history" actions={<Link className="link" to={`/logs?endpointId=${id}`}>Open in logs</Link>} flush>
+              {!logs ? <SkeletonRows /> : !logs.length ? <EmptyState title="No checks yet">Run a check now or wait for the next scheduled one.</EmptyState> : (
+                <div className="table-wrap"><table className="table">
+                  <thead><tr><th>Status</th><th>HTTP</th><th className="right">Response</th><th>Error</th><th className="right">Checked</th></tr></thead>
+                  <tbody>{logs.slice(0, 15).map((log) => (
+                    <tr key={log.id}><td><StatusBadge status={log.status} /></td><td className="mono">{log.status_code || "-"}</td><td className="right nowrap">{formatMs(log.response_time)}</td><td className="cell-error">{log.error_message || "-"}</td><td className="right nowrap">{formatDate(log.checked_at)}</td></tr>
+                  ))}</tbody>
+                </table></div>
+              )}
+            </Panel>
           </div>
-          <div className="heading-actions">
-            <Link className="button button-secondary" to={`/endpoint/${id}/edit`}>Edit API</Link>
-            <button className="button button-primary" onClick={checkNow} disabled={checking}><Icon name="activity" size={15} />{checking ? "Checking…" : "Check now"}</button>
-          </div>
+          <Panel title="Configuration">
+            <dl className="facts">
+              <dt>Category</dt><dd>{endpoint.category || "General"}</dd>
+              <dt>Interval</dt><dd>{endpoint.check_interval_seconds / 60} min</dd>
+              <dt>Timeout</dt><dd>{formatMs(endpoint.timeout_ms)}</dd>
+              <dt>Slow limit</dt><dd>{endpoint.latency_threshold_ms ? formatMs(endpoint.latency_threshold_ms) : "None"}</dd>
+              <dt>Authentication</dt><dd>{AUTH[endpoint.auth_type] || "None"}</dd>
+              <dt>Headers</dt><dd className="mono">{Object.keys(endpoint.request_headers || {}).join(", ") || "None"}</dd>
+              <dt>All-time uptime</dt><dd>{formatPercent(endpoint.uptime_percentage)}</dd>
+              <dt>Added</dt><dd>{formatDate(endpoint.created_at)}</dd>
+            </dl>
+          </Panel>
         </div>
-        {error && <div className="inline-alert" role="alert"><Icon name="incident" size={16} />{error}<button onClick={fetchEndpointDetails}>Try again</button></div>}
-
-        <section className="details-meta-grid">
-          <article className="details-meta-card"><span>Current status</span><strong><StatusBadge status={endpoint.status} /></strong></article>
-          <article className="details-meta-card"><span>Latest response</span><strong>{endpoint.response_time == null ? "—" : `${endpoint.response_time} ms`}</strong></article>
-          <article className="details-meta-card"><span>Recorded uptime</span><strong>{endpoint.uptime_percentage == null ? "—" : `${endpoint.uptime_percentage}%`}</strong></article>
-          <article className="details-meta-card"><span>Category</span><strong>{endpoint.category || "General"}</strong></article>
-          <article className="details-meta-card"><span>Authentication</span><strong>{(endpoint.auth_type || "NONE").replaceAll("_", " ")}</strong></article>
-          <article className="details-meta-card"><span>Latest authentication test</span><strong>{endpoint.auth_type === "NONE" ? "Not configured" : (endpoint.auth_test_status || "NOT_TESTED").replaceAll("_", " ")}</strong></article>
-        </section>
-        {endpoint.auth_test_status === "SUCCESS" && <p className="form-hint auth-scope-note">A successful 2xx request does not guarantee every permission or scope is valid.</p>}
-
-        <section className="panel details-panel">
-          <div className="panel-heading"><div><h2>Response time history</h2><p>Recorded monitoring checks for this endpoint</p></div><span className="panel-live"><Icon name="clock" size={13} /> {logs.length} checks</span></div>
-          {chartData.length ? (
-            <div className="details-chart">
-              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} initialDimension={{ width: 700, height: 275 }}>
-                <LineChart data={chartData} margin={{ top: 12, right: 12, bottom: 4, left: -12 }}>
-                  <CartesianGrid stroke="var(--border-subtle)" strokeDasharray="4 5" vertical={false} />
-                  <XAxis dataKey="time" tickFormatter={(value) => value === "—" ? value : new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} axisLine={false} tickLine={false} tick={{ fill: "var(--text-muted)", fontSize: 9 }} minTickGap={35} />
-                  <YAxis axisLine={false} tickLine={false} tick={{ fill: "var(--text-muted)", fontSize: 9 }} />
-                  <Tooltip labelFormatter={(value) => value} formatter={(value) => [`${value} ms`, "Response time"]} contentStyle={{ background: "var(--surface-raised)", border: "1px solid var(--border)", borderRadius: 9, color: "var(--text-primary)" }} />
-                  <Line type="monotone" dataKey="responseTime" stroke="#8298ff" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: "#8298ff" }} connectNulls />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          ) : <div className="chart-empty">Response time history will appear after the first monitoring check.</div>}
-        </section>
-
-        <section className="panel logs-table">
-          <div className="panel-heading"><div><h2>Monitoring log</h2><p>Up to 100 most recent checks</p></div></div>
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead><tr><th>Checked at</th><th>Status</th><th>HTTP code</th><th>Response time</th><th>Failure type / detail</th></tr></thead>
-              <tbody>
-                {logs.map((log) => <tr key={log.id}><td>{formatDate(log.checked_at)}</td><td><StatusBadge status={log.status} /></td><td>{log.status_code ?? "—"}</td><td>{log.response_time == null ? "—" : `${log.response_time} ms`}</td><td className={log.error_message ? "error-text" : "muted-cell"}>{log.failure_type ? `${log.failure_type.replaceAll("_", " ")} · ` : ""}{log.error_message || "—"}</td></tr>)}
-                {!logs.length && <tr><td colSpan="5"><div className="table-empty"><span className="empty-icon"><Icon name="activity" size={19} /></span><strong>No checks recorded yet</strong><span>Run a check to begin collecting monitoring history.</span></div></td></tr>}
-              </tbody>
-            </table>
-          </div>
-          <div className="form-meta"><span>Created {formatDate(endpoint.created_at)}</span><span>Last checked {formatDate(endpoint.last_checked_at)}</span></div>
-        </section>
-      </main>
-    </Navbar>
+      </div>
+      {confirming && <ConfirmDialog title={`Delete ${endpoint.name}?`} confirmLabel="Delete endpoint" busy={busy === "delete"} error={actionError} onConfirm={remove} onClose={() => { setConfirming(false); setActionError(""); }}>This also deletes its check history and incidents. It cannot be undone. To keep the history, pause monitoring instead.</ConfirmDialog>}
+    </div>
   );
 }
 

@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 
 const protect = require("../middleware/authMiddleware");
+const { probeLimiter } = require("../middleware/rateLimits");
 
 const {
   addEndpoint,
@@ -19,13 +20,13 @@ const {
 
 router.get("/public-status/:userId", getPublicStatus);
 
-router.post("/test-auth", protect, testEndpointAuth);
+router.post("/test-auth", protect, probeLimiter, testEndpointAuth);
 
 router.get("/incidents", protect, getIncidents);
 
 router.post("/bulk-import", protect, bulkImportEndpoints);
 
-router.post("/:id/check-now", protect, checkEndpointNow);
+router.post("/:id/check-now", protect, probeLimiter, checkEndpointNow);
 
 router.get("/:id/logs", protect, getEndpointLogs);
 

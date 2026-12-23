@@ -1,5 +1,5 @@
 const nodemailer = require("nodemailer");
-require("dotenv").config();
+const { redactUrl } = require("../utils/redact");
 
 const escapeHtml = (value) => String(value || "").replace(/[&<>"']/g, (character) => ({
   "&": "&amp;",
@@ -9,19 +9,7 @@ const escapeHtml = (value) => String(value || "").replace(/[&<>"']/g, (character
   "'": "&#39;",
 }[character]));
 
-const safeEndpointUrl = (value) => {
-  try {
-    const url = new URL(value);
-    url.username = "";
-    url.password = "";
-    for (const key of url.searchParams.keys()) {
-      if (/(key|token|secret|auth|password|credential)/i.test(key)) url.searchParams.set(key, "[REDACTED]");
-    }
-    return escapeHtml(url.toString());
-  } catch {
-    return "[URL REDACTED]";
-  }
-};
+const safeEndpointUrl = (value) => escapeHtml(redactUrl(value));
 
 const sendDownAlertEmail = async (userEmail, endpoint, errorMessage) => {
   try {
@@ -75,7 +63,7 @@ const sendDownAlertEmail = async (userEmail, endpoint, errorMessage) => {
 
     await transporter.sendMail(mailOptions);
 
-    console.log(`Down alert email sent to ${userEmail}`);
+    console.log(`Down alert email sent for endpoint ${endpoint.id}`);
   } catch (error) {
     console.log("Failed to send email alert:", error.message);
   }

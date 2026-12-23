@@ -56,35 +56,26 @@ The application also provides a public status page that can be shared without au
 
 ### Endpoint Monitoring
 
-* Add REST API endpoints
-* Delete existing endpoints
-* Support for HTTP methods
-* Automatic scheduled API checks
-* Manual **Check Now** option
-* Status-code tracking
-* Response-time measurement
-* Last-checked timestamp
-* Uptime and downtime detection
+* Add, edit, delete, pause and resume endpoints
+* GET, HEAD, POST, PUT, PATCH and DELETE, with custom headers and a request body
+* Check intervals from 1 minute to 1 hour, plus **Check now**
+* Status codes, response times, timeouts and connection errors
+* Response-time and error-rate charts for 24 hours, 7 days and 30 days
+* Statistical detection of latency spikes, sustained slowdowns and rising error rates, without AI
 
-### Dashboard
+### Logs, Reports and Access Keys
 
-* View all monitored APIs
-* Search endpoints
-* Filter endpoints by status
-* Sort newly created endpoints first
-* View total, active, and failed endpoints
-* Quickly open endpoint details
-* Responsive web interface
+* Search and filter every check, group identical errors, and follow them to their incident
+* Uptime, latency, error and incident reports with CSV export and a print layout
+* Read-only access keys for scripts, with expiry, rotation and revocation
 
-### Endpoint Details
+### AI Assistant (optional)
 
-* Current endpoint status
-* Last response status code
-* Latest response time
-* Historical monitoring logs
-* Response-time chart
-* Error messages
-* Manual endpoint checks
+* Suggests an incident's cause with linked evidence, a confidence level and debugging steps
+* Answers questions about your monitoring data and writes operational summaries
+* Separates what was observed from what is only a hypothesis
+* Runs on the backend, redacts credentials first, and cannot change anything
+* Everything else works when it is switched off
 
 ### Bulk Import
 
@@ -123,6 +114,7 @@ Example:
 * Store incident duration
 * Display incident history
 * Record associated error messages
+* Severity, timeline, acknowledgement, resolution notes and similar past incidents
 
 ### Public Status Page
 
@@ -150,7 +142,9 @@ Example:
 | React Router | Client-side routing               |
 | Axios        | API communication                 |
 | Recharts     | Response-time charts              |
+| Lucide       | Icons                             |
 | CSS          | Application styling               |
+| Vitest       | Component tests                   |
 | Vercel       | Frontend deployment               |
 
 ### Backend
@@ -167,6 +161,8 @@ Example:
 | node-cron      | Scheduled monitoring                |
 | Nodemailer     | Email notifications                 |
 | CORS           | Frontend-backend communication      |
+| Claude API     | Optional AI analysis                |
+| PGlite         | Embedded PostgreSQL for tests       |
 | Render         | Backend hosting                     |
 
 ---
@@ -204,64 +200,24 @@ Example:
 
 ```text
 PulseAPI/
-│
 ├── backend/
-│   ├── config/
-│   │   ├── db.js
-│   │   └── initDb.js
-│   │
-│   ├── controllers/
-│   │   ├── authController.js
-│   │   └── endpointController.js
-│   │
-│   ├── middleware/
-│   │   └── authMiddleware.js
-│   │
-│   ├── routes/
-│   │   ├── authRoutes.js
-│   │   └── endpointRoutes.js
-│   │
-│   ├── services/
-│   │   ├── apiChecker.js
-│   │   └── emailService.js
-│   │
-│   ├── server.js
-│   ├── package.json
-│   └── package-lock.json
-│
+│   ├── config/        database connection and migration runner
+│   ├── migrations/    versioned, additive SQL
+│   ├── controllers/   auth and endpoints
+│   ├── middleware/    authentication and rate limits
+│   ├── routes/        auth, endpoints, insights, account, AI
+│   ├── services/      checker, incidents, anomalies, analytics, logs, reports
+│   │   └── ai/        provider, prompts, redacted context, validation
+│   ├── dev/           local mode with an embedded database
+│   └── test/
 ├── frontend/
-│   ├── components/
-│   │
+│   ├── components/    shell, charts and shared interface parts
+│   ├── hooks/
 │   ├── pages/
-│   │   ├── AddEndpoint.jsx
-│   │   ├── BulkImport.jsx
-│   │   ├── Dashboard.jsx
-│   │   ├── EndpointDetails.jsx
-│   │   ├── Incidents.jsx
-│   │   ├── Login.jsx
-│   │   ├── PublicStatus.jsx
-│   │   └── Register.jsx
-│   │
-│   ├── services/
-│   │   └── api.js
-│   │
-│   ├── src/
-│   │   ├── App.jsx
-│   │   ├── App.css
-│   │   ├── index.css
-│   │   └── main.jsx
-│   │
-│   ├── public/
-│   ├── index.html
-│   ├── vercel.json
-│   ├── vite.config.js
-│   ├── package.json
-│   └── package-lock.json
-│
-├── .gitignore
-├── CONTRIBUTING.md
-├── LICENSE
-└── README.md
+│   ├── services/      API client, session, theme, formatting
+│   ├── src/           entry point, routes and design tokens
+│   └── tests/
+└── docs/              audit and deployment guide
 ```
 
 ---
@@ -291,11 +247,38 @@ PulseAPI/
 | GET    | `/api/endpoints/incidents`             |            Yes | Get incident history               |
 | GET    | `/api/endpoints/public-status/:userId` |             No | View public status data            |
 
+### Monitoring data
+
+An access key can read these routes and the endpoint routes. Account and AI routes need a signed-in session. `range` is `24h`, `7d` or `30d`.
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/analytics/overview?range=` | Totals, trends, health and problem endpoints |
+| GET | `/api/analytics/endpoints/:id?range=` | One endpoint's trends, errors and incidents |
+| GET | `/api/logs`, `/api/logs/groups`, `/api/logs/:id` | Search, group and open logs |
+| GET, PATCH | `/api/incidents/:id` | Incident detail; acknowledge it or save notes |
+| GET | `/api/anomalies` | Unusual behaviour |
+| GET | `/api/reports?range=`, `/api/reports/export?type=&range=` | Report as JSON or CSV |
+
+### Account and AI
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET, PATCH | `/api/account` | Name, email alerts and public status page |
+| GET | `/api/account/notifications` | Recent incidents and anomalies |
+| GET, POST | `/api/account/keys` | List and create access keys |
+| POST, DELETE | `/api/account/keys/:id/rotate`, `/api/account/keys/:id` | Rotate and revoke |
+| GET | `/api/ai/status` | Whether AI is available, and usage |
+| POST | `/api/ai/chat` | Ask the assistant |
+| POST | `/api/ai/incidents/:id/analyze`, `/api/ai/logs/:id/explain` | Diagnose an incident or explain an error |
+| GET, POST | `/api/ai/summary` | Operational summary |
+
 ### Health Check
 
-| Method | Endpoint      | Description                          |
-| ------ | ------------- | ------------------------------------ |
-| GET    | `/api/health` | Check whether the backend is running |
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/health` | The backend is running |
+| GET | `/api/health/ready` | The backend can reach its database |
 
 Protected routes require:
 
@@ -340,6 +323,18 @@ git clone https://github.com/siddhantjain1077/PulseAPI.git
 cd PulseAPI
 ```
 
+### Quick start without a database
+
+Runs the real backend on an embedded PostgreSQL. It ignores `DATABASE_URL`, so it cannot touch a hosted database.
+
+```bash
+cd backend
+npm install
+npm run dev:local -- --demo
+```
+
+Then follow [Frontend setup](#frontend-setup) and sign in as `demo@pulseapi.test` with `demo-password`. The history is generated sample data. Leave out `-- --demo` for an empty workspace.
+
 ### Backend setup
 
 ```bash
@@ -371,7 +366,7 @@ Generate the encryption key once and store it as a secret:
 node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
-Use a PostgreSQL connection URL from Neon (or another PostgreSQL service). On startup PulseAPI creates its existing tables and safely adds the authentication/logging columns; it does not reset existing records.
+Use a PostgreSQL connection URL from Neon (or another PostgreSQL service). On startup PulseAPI runs any new migration in `backend/migrations`. They only add to the database and never reset existing records. All variables, including the optional AI ones, are listed in `backend/env.example`.
 
 Start the backend:
 
@@ -445,6 +440,8 @@ npm start
 ---
 
 ## Deployment
+
+Upgrading from 1.x? Follow [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), which covers order, migrations, AI settings and rollback.
 
 ### Frontend on Vercel
 
@@ -536,12 +533,14 @@ Use this to test network-error handling.
 
 In the UI, add or edit an API, choose an authentication type, enter the credentials, and use **Test authentication** before saving. To check a saved configuration again, open **Edit API**, leave saved secret fields empty to retain them, and test again. Use an API endpoint you own or are authorized to monitor.
 
-Run the backend unit tests and frontend production build:
+Run the checks. The backend tests use an embedded PostgreSQL and a stand-in AI provider, so they need no accounts:
 
 ```bash
 cd backend
 npm test
 cd ../frontend
+npm test
+npm run lint
 npm run build
 ```
 
@@ -612,7 +611,7 @@ is included during the Vercel build.
 
 ## Roadmap
 
-* [ ] Custom monitoring intervals
+* [x] Custom monitoring intervals
 * [ ] Slack and Discord alerts
 * [ ] Webhook notifications
 * [x] API-key and custom-header support
@@ -620,11 +619,13 @@ is included during the Vercel build.
 * [ ] Multi-region monitoring
 * [ ] Team workspaces
 * [ ] Role-based access control
+* [x] Export reports as CSV
 * [ ] Export logs as CSV
-* [ ] Advanced uptime reports
-* [ ] Dark and light themes
+* [ ] Log retention policy
+* [x] Advanced uptime reports
+* [x] Dark and light themes
 * [ ] Docker support
-* [ ] Automated backend and frontend tests
+* [x] Automated backend and frontend tests
 * [ ] GitHub Actions CI/CD workflow
 
 ---
