@@ -2,27 +2,58 @@ const db = require("../config/db");
 const { checkSingleEndpoint } = require("../services/apiChecker");
 const {
   validateAuthConfig,
+  validateRequestHeaders,
   mergeAuthConfig,
   encryptAuthConfig,
   decryptAuthConfig,
   probeEndpoint,
   getPublicAuthMetadata,
 } = require("../services/endpointAuth");
+const { redactUrl, restoreRedactedUrl, hasRedactedValue } = require("../utils/redact");
 
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 
-const sanitizeEndpointUrl = (value) => {
-  try {
-    const url = new URL(value);
-    url.username = "";
-    url.password = "";
-    for (const key of url.searchParams.keys()) {
-      if (/(key|token|secret|auth|password|credential)/i.test(key)) url.searchParams.set(key, "[REDACTED]");
-    }
-    return url.toString();
-  } catch {
-    return "[URL REDACTED]";
+const CHECK_INTERVALS = [60, 300, 600, 900, 1800, 3600];
+
+/** Validates only the settings that were sent, and returns them keyed by column. */
+const validateMonitoringSettings = (input = {}) => {
+  const settings = {};
+  if (input.monitoring_enabled !== undefined) {
+    if (typeof input.monitoring_enabled !== "boolean") throw new Error("Monitoring must be on or off.");
+    settings.monitoring_enabled = input.monitoring_enabled;
   }
+  if (input.check_interval_seconds !== undefined) {
+    if (!CHECK_INTERVALS.includes(input.check_interval_seconds)) throw new Error("Choose a check interval between 1 and 60 minutes from the list.");
+    settings.check_interval_seconds = input.check_interval_seconds;
+  }
+  if (input.timeout_ms !== undefined) {
+    if (!Number.isInteger(input.timeout_ms) || input.timeout_ms < 1000 || input.timeout_ms > 30000) throw new Error("Timeout must be between 1 and 30 seconds.");
+    settings.timeout_ms = input.timeout_ms;
+  }
+  if (input.latency_threshold_ms !== undefined) {
+    const value = input.latency_threshold_ms;
+    if (value !== null && (!Number.isInteger(value) || value < 1 || value > 30000)) throw new Error("The slow-response limit must be between 1 and 30000 ms, or empty.");
+    settings.latency_threshold_ms = value;
+  }
+  if (input.request_headers !== undefined) {
+    settings.request_headers = JSON.stringify(validateRequestHeaders(input.request_headers));
+  }
+  if (input.request_body !== undefined) {
+    const value = input.request_body;
+    if (value !== null && (typeof value !== "string" || value.length > 10000)) throw new Error("The request body must be text of up to 10,000 characters.");
+    settings.request_body = value || null;
+  }
+  return settings;
+};
+
+const applyMonitoringSettings = async (client, endpointId, settings) => {
+  // Column names come from validateMonitoringSettings, never from the request.
+  const columns = Object.keys(settings);
+  if (!columns.length) return;
+  await client.query(
+    `UPDATE endpoints SET ${columns.map((column, index) => `${column} = $${index + 2}`).join(", ")} WHERE id = $1`,
+    [endpointId, ...Object.values(settings)]
+  );
 };
 
 const validateEndpoint = (endpoint) => {
@@ -43,6 +74,9 @@ const validateEndpoint = (endpoint) => {
   }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) {
     throw new Error("Endpoint URLs must use HTTP or HTTPS and must not contain embedded credentials or fragments.");
+  }
+  if (hasRedactedValue(endpoint.url)) {
+    throw new Error("Replace [REDACTED] in the URL with the real value.");
   }
   const method = String(endpoint.method || "GET").toUpperCase();
   if (!METHODS.has(method)) throw new Error("Choose a supported HTTP method.");
@@ -96,15 +130,32 @@ const saveAuthConfig = async (client, endpointId, userId, input, previousRecord 
   );
 };
 
+/**
+ * One credential that cannot be decrypted (for example after the encryption key changed)
+ * must not take down the whole endpoint list.
+ */
+const readAuthForDisplay = (record) => {
+  if (!record?.encrypted_config) return { type: "NONE" };
+  try {
+    return decryptAuthConfig(record.encrypted_config);
+  } catch {
+    console.error("Stored endpoint credentials could not be decrypted.");
+    return { type: record.auth_type, unreadable: true };
+  }
+};
+
+const publicAuthMetadata = (config, testStatus, testedAt) =>
+  config.unreadable
+    ? { auth_type: config.type, has_authentication: true, auth_test_status: "UNREADABLE", auth_tested_at: null }
+    : getPublicAuthMetadata(config, testStatus, testedAt);
+
 const endpointWithAuthMetadata = async (client, endpoint, userId) => {
   const authRecord = await getAuthRecord(client, endpoint.id, userId);
-  const config = authRecord?.encrypted_config
-    ? decryptAuthConfig(authRecord.encrypted_config)
-    : { type: "NONE" };
+  const config = readAuthForDisplay(authRecord);
   return {
     ...endpoint,
-    url: sanitizeEndpointUrl(endpoint.url),
-    ...getPublicAuthMetadata(
+    url: redactUrl(endpoint.url),
+    ...publicAuthMetadata(
       config,
       authRecord?.last_test_status,
       authRecord?.last_tested_at
@@ -115,8 +166,10 @@ const endpointWithAuthMetadata = async (client, endpoint, userId) => {
 exports.addEndpoint = async (req, res) => {
   let endpoint;
   let config;
+  let settings;
   try {
     endpoint = validateEndpoint(req.body);
+    settings = validateMonitoringSettings(req.body);
     config = validateAuthConfig(req.body.auth);
   } catch (error) {
     return res.status(400).json({ message: error.message });
@@ -132,6 +185,7 @@ exports.addEndpoint = async (req, res) => {
       [req.user.id, endpoint.name, endpoint.url, endpoint.method, endpoint.category]
     );
     await saveAuthConfig(client, result.rows[0].id, req.user.id, config);
+    await applyMonitoringSettings(client, result.rows[0].id, settings);
     await client.query("COMMIT");
     return res.status(201).json({
       message: "Endpoint added successfully",
@@ -150,12 +204,24 @@ exports.updateEndpoint = async (req, res) => {
   const endpointId = req.params.id;
   const userId = req.user.id;
   const hasEndpointFields = ["name", "url", "method", "category"].some((key) => req.body[key] !== undefined);
-  if (!hasEndpointFields && req.body.auth === undefined) {
+  let settings;
+  try {
+    settings = validateMonitoringSettings(req.body);
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
+  if (!hasEndpointFields && req.body.auth === undefined && !Object.keys(settings).length) {
     return res.status(400).json({ message: "Provide at least one endpoint or authentication setting to update." });
   }
 
   let endpoint;
   try {
+    if (typeof req.body.url === "string" && hasRedactedValue(req.body.url)) {
+      // The browser only has the redacted URL. Restore the stored values it left untouched.
+      const stored = await db.query("SELECT url FROM endpoints WHERE id = $1 AND user_id = $2", [endpointId, userId]);
+      if (!stored.rows.length) return res.status(404).json({ message: "Endpoint not found" });
+      req.body.url = restoreRedactedUrl(req.body.url, stored.rows[0].url);
+    }
     endpoint = hasEndpointFields
       ? validateEndpoint({
         name: req.body.name === undefined ? "Endpoint" : req.body.name,
@@ -197,6 +263,8 @@ exports.updateEndpoint = async (req, res) => {
       );
     }
 
+    await applyMonitoringSettings(client, endpointId, settings);
+
     if (req.body.auth !== undefined) {
       const previous = await getAuthRecord(client, endpointId, userId);
       await saveAuthConfig(client, endpointId, userId, req.body.auth, previous);
@@ -216,17 +284,19 @@ exports.updateEndpoint = async (req, res) => {
 };
 
 exports.testEndpointAuth = async (req, res) => {
-  const { url, method, endpointId } = req.body;
+  const { method, endpointId } = req.body;
+  let { url } = req.body;
   const userId = req.user.id;
   let auth;
 
   try {
     if (endpointId) {
       const owned = await db.query(
-        "SELECT id FROM endpoints WHERE id = $1 AND user_id = $2",
+        "SELECT id, url FROM endpoints WHERE id = $1 AND user_id = $2",
         [endpointId, userId]
       );
       if (!owned.rows.length) return res.status(404).json({ message: "Endpoint not found" });
+      url = restoreRedactedUrl(url, owned.rows[0].url);
     }
 
     if (req.body.auth !== undefined) {
@@ -347,11 +417,11 @@ exports.getEndpoints = async (req, res) => {
     );
     const endpoints = result.rows.map((row) => {
       const { encrypted_config: encryptedConfig, last_test_status: testStatus, last_tested_at: testedAt, auth_type: authType, ...endpoint } = row;
-      const config = encryptedConfig ? decryptAuthConfig(encryptedConfig) : { type: authType || "NONE" };
+      const config = readAuthForDisplay({ encrypted_config: encryptedConfig, auth_type: authType });
       return {
         ...endpoint,
-        url: sanitizeEndpointUrl(endpoint.url),
-        ...getPublicAuthMetadata(config, testStatus, testedAt),
+        url: redactUrl(endpoint.url),
+        ...publicAuthMetadata(config, testStatus, testedAt),
       };
     });
     return res.json(endpoints);
@@ -386,6 +456,7 @@ exports.bulkImportEndpoints = async (req, res) => {
     validated = endpoints.map((item) => ({
       ...validateEndpoint(item),
       auth: validateAuthConfig(item.auth),
+      settings: validateMonitoringSettings(item),
     }));
   } catch (error) {
     return res.status(400).json({ message: error.message });
@@ -401,6 +472,7 @@ exports.bulkImportEndpoints = async (req, res) => {
         [req.user.id, endpoint.name, endpoint.url, endpoint.method, endpoint.category]
       );
       await saveAuthConfig(client, result.rows[0].id, req.user.id, endpoint.auth);
+      await applyMonitoringSettings(client, result.rows[0].id, endpoint.settings);
     }
     await client.query("COMMIT");
     return res.status(201).json({ message: `${validated.length} endpoints imported successfully` });
@@ -416,15 +488,15 @@ exports.bulkImportEndpoints = async (req, res) => {
 exports.getPublicStatus = async (req, res) => {
   try {
     const result = await db.query(
-      `SELECT id, name, url, method, category, status, response_time,
+      `SELECT endpoints.id, endpoints.name, method, category, status, response_time,
               uptime_percentage, last_checked_at
-       FROM endpoints WHERE user_id = $1 ORDER BY category ASC, name ASC`,
+       FROM endpoints JOIN users ON users.id = endpoints.user_id
+       WHERE endpoints.user_id = $1 AND users.public_status_enabled
+       ORDER BY category ASC, endpoints.name ASC`,
       [req.params.userId]
     );
-    const endpoints = result.rows.map((endpoint) => ({
-      ...endpoint,
-      url: sanitizeEndpointUrl(endpoint.url),
-    }));
+    // Monitored URLs are deliberately left out: this route is public and its ids are guessable.
+    const endpoints = result.rows;
     const total = endpoints.length;
     const down = endpoints.filter((item) => ["DOWN", "AUTH_FAILED"].includes(item.status)).length;
     const up = endpoints.filter((item) => item.status === "UP").length;
@@ -450,7 +522,7 @@ exports.getIncidents = async (req, res) => {
     );
     return res.json(result.rows.map((incident) => ({
       ...incident,
-      endpoint_url: sanitizeEndpointUrl(incident.endpoint_url),
+      endpoint_url: redactUrl(incident.endpoint_url),
     })));
   } catch (error) {
     console.error("Get incidents failed:", error.code || "database error");
