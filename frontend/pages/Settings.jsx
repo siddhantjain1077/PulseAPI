@@ -1,40 +1,67 @@
 import { useState } from "react";
-import Navbar from "../components/Navbar";
-import Icon from "../components/Icon";
+import { Link } from "react-router-dom";
+import { Alert, PageHeader, Panel, SkeletonRows, Spinner, Switch } from "../components/ui";
+import useAiStatus from "../hooks/useAiStatus";
+import useApi from "../hooks/useApi";
+import API, { errorMessage } from "../services/api";
+import { formatDate } from "../services/format";
+import { getUser } from "../services/session";
+import { setTheme, useTheme } from "../services/theme";
+
+function Setting({ title, description, children }) {
+  return <div className="setting"><div style={{ minWidth: 0 }}><h3>{title}</h3>{description && <p>{description}</p>}</div>{children}</div>;
+}
+
+function NameForm({ initial, save }) {
+  const [name, setName] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const submit = async (event) => { event.preventDefault(); setBusy(true); await save({ name: name.trim() }); setBusy(false); };
+  return <form className="input-group" onSubmit={submit}><input className="input" aria-label="Name" required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /><button type="submit" className="button" style={{ height: 34 }} disabled={busy || !name.trim() || name.trim() === initial}>{busy && <Spinner />}Save</button></form>;
+}
 
 function Settings() {
-  const [lightTheme, setLightTheme] = useState(() => localStorage.getItem("pulseapi-theme") === "light");
-  const getUser = () => {
-    try { return JSON.parse(localStorage.getItem("user") || "null"); }
-    catch { return null; }
-  };
+  const theme = useTheme();
+  const ai = useAiStatus();
+  const { data: account, error, reload, setData } = useApi("/account");
+  const [status, setStatus] = useState(null);
   const user = getUser();
-
-  const updateTheme = () => {
-    const next = !lightTheme;
-    setLightTheme(next);
-    localStorage.setItem("pulseapi-theme", next ? "light" : "dark");
-    window.dispatchEvent(new Event("pulseapi-theme-change"));
+  const save = async (changes) => {
+    setStatus(null);
+    try {
+      const { data } = await API.patch("/account", changes);
+      setData({ ...account, ...data });
+      if (changes.name) localStorage.setItem("user", JSON.stringify({ ...user, name: data.name }));
+      setStatus({ tone: "good", text: "Saved." });
+    } catch (requestError) { setStatus({ tone: "error", text: errorMessage(requestError) }); }
   };
 
   return (
-    <Navbar title="Settings">
-      <main className="page-content">
-        <div className="page-heading"><div><div className="breadcrumb"><span>Workspace</span><Icon name="chevron" size={13} /><strong>Settings</strong></div><h1>Settings</h1><p>Manage your workspace preferences and account information.</p></div></div>
-        <div className="settings-grid">
-          <section className="panel">
-            <div className="panel-heading"><div><h2>Appearance</h2><p>Customize how PulseAPI looks on this device.</p></div></div>
-            <div className="settings-row"><div><strong>Color theme</strong><span>Choose a light or dark interface.</span></div><button className="button button-secondary" onClick={updateTheme}><Icon name={lightTheme ? "moon" : "sun"} size={15} />{lightTheme ? "Switch to dark" : "Switch to light"}</button></div>
-          </section>
-          <section className="panel">
-            <div className="panel-heading"><div><h2>Account</h2><p>Signed-in account details.</p></div></div>
-            <div className="settings-row"><div><strong>Name</strong></div><span className="settings-value">{user?.name || "Not available"}</span></div>
-            <div className="settings-row"><div><strong>Email</strong></div><span className="settings-value">{user?.email || "Not available"}</span></div>
-            <p className="settings-note">Account profile editing is not available in the current API. Your login and account data remain managed by PulseAPI authentication.</p>
-          </section>
-        </div>
-      </main>
-    </Navbar>
+    <div className="page page-narrow">
+      <PageHeader title="Settings" />
+      <div className="stack">
+        {error && <Alert onRetry={reload}>{error}</Alert>}
+        {status && <Alert tone={status.tone}>{status.text}</Alert>}
+        <Panel title="Appearance" flush>
+          <Setting title="Theme" description="Saved on this device"><div className="segmented" role="group" aria-label="Theme">{["dark", "light"].map((item) => <button type="button" key={item} aria-pressed={theme === item} onClick={() => setTheme(item)}>{item === "dark" ? "Dark" : "Light"}</button>)}</div></Setting>
+        </Panel>
+        {!account && !error && <Panel flush><SkeletonRows /></Panel>}
+        {account && <>
+          <Panel title="Account" flush>
+            <Setting title="Name"><NameForm key={account.name} initial={account.name} save={save} /></Setting>
+            <Setting title="Email"><span className="truncate">{account.email}</span></Setting>
+            <Setting title="Member since"><span>{formatDate(account.created_at)}</span></Setting>
+          </Panel>
+          <Panel title="Alerts and sharing" flush>
+            <Setting title="Email alerts" description={account.email_configured ? "Get an email when an incident opens or closes" : "Email is not set up on this server, so nothing is sent yet"}><Switch label="Email alerts" checked={account.email_alerts} onChange={(next) => save({ email_alerts: next })} /></Setting>
+            <Setting title="Public status page" description={<>Anyone with the link can see endpoint names and status, but not URLs. {account.public_status_enabled && user?.id && <Link className="link" to={`/status/${user.id}`} target="_blank" rel="noreferrer">Open status page</Link>}</>}><Switch label="Public status page" checked={account.public_status_enabled} onChange={(next) => save({ public_status_enabled: next })} /></Setting>
+          </Panel>
+        </>}
+        {ai && <Panel title="AI" flush>
+          <Setting title="Status" description={ai.available ? "Credentials and secrets are removed before anything is sent to the AI provider" : "Whoever runs the backend can turn it on by setting ANTHROPIC_API_KEY"}><span>{ai.available ? "On" : "Not set up"}</span></Setting>
+          {ai.available && <><Setting title="Model"><span className="mono">{ai.model}</span></Setting><Setting title="Requests today"><span className="num">{ai.usedToday} of {ai.dailyLimit}</span></Setting><Setting title="Last 30 days"><span className="num">{ai.last30Days.requests} requests, {(Number(ai.last30Days.inputTokens) + Number(ai.last30Days.outputTokens)).toLocaleString()} tokens</span></Setting></>}
+        </Panel>}
+      </div>
+    </div>
   );
 }
 

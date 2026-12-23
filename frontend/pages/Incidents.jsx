@@ -1,98 +1,72 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
-import Navbar from "../components/Navbar";
-import Icon from "../components/Icon";
-import StatusBadge from "../components/StatusBadge";
-import API from "../services/api";
+import { useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { CheckCircle2, ChevronLeft, ChevronRight, SearchX } from "lucide-react";
+import { Alert, EmptyState, PageHeader, Panel, SeverityTag, SkeletonRows, Stats, StatusBadge, Time } from "../components/ui";
+import useApi from "../hooks/useApi";
+import { formatDuration, incidentDuration } from "../services/format";
+
+const PAGE_SIZE = 25;
 
 function Incidents() {
-  const [incidents, setIncidents] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [statusFilter, setStatusFilter] = useState("ALL");
-  const [search, setSearch] = useState("");
+  const { data: incidents, error, loading, reload } = useApi("/endpoints/incidents", { refreshMs: 60000 });
+  const [params, setParams] = useSearchParams();
+  const [query, setQuery] = useState("");
+  const [severity, setSeverity] = useState("");
+  const [page, setPage] = useState(1);
+  const status = params.get("status") || "";
+  const setStatus = (value) => { setParams(value ? { status: value } : {}, { replace: true }); setPage(1); };
 
-  const fetchIncidents = useCallback(async () => {
-    try {
-      const response = await API.get("/endpoints/incidents");
-      setIncidents(response.data);
-      setError("");
-    } catch (requestError) {
-      console.error("Failed to fetch incidents:", requestError);
-      setError(requestError.response?.data?.message || "Incidents could not be loaded.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-  useEffect(() => {
-    let active = true;
-    const loadIncidents = async () => {
-      try {
-        const response = await API.get("/endpoints/incidents");
-        if (active) {
-          setIncidents(response.data);
-          setError("");
-        }
-      } catch (requestError) {
-        console.error("Failed to fetch incidents:", requestError);
-        if (active) setError(requestError.response?.data?.message || "Incidents could not be loaded.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    loadIncidents();
-    return () => { active = false; };
-  }, []);
-
-  const filteredIncidents = useMemo(() => incidents.filter((incident) => {
-    const matchesStatus = statusFilter === "ALL" || incident.status === statusFilter;
-    const query = search.trim().toLowerCase();
-    const matchesSearch = !query || [incident.title, incident.endpoint_name, incident.error_message]
-      .some((value) => String(value || "").toLowerCase().includes(query));
-    return matchesStatus && matchesSearch;
-  }), [incidents, search, statusFilter]);
-  const formatDate = (dateValue) => dateValue ? new Date(dateValue).toLocaleString() : "—";
-  const ongoingCount = incidents.filter((incident) => incident.status === "ONGOING").length;
+  const filtered = useMemo(() => {
+    const text = query.trim().toLowerCase();
+    return (incidents || []).filter((item) =>
+      (!status || item.status === status) && (!severity || item.severity === severity) &&
+      (!text || `${item.endpoint_name} ${item.title} ${item.error_message || ""}`.toLowerCase().includes(text)));
+  }, [incidents, query, severity, status]);
+  const ongoing = incidents?.filter((item) => item.status === "ONGOING") || [];
+  const resolved = incidents?.filter((item) => item.status === "RESOLVED" && item.duration_minutes != null) || [];
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pages);
 
   return (
-    <Navbar title="Incidents">
-      <main className="page-content">
-        <div className="page-heading">
-          <div>
-            <div className="breadcrumb"><span>Workspace</span><Icon name="chevron" size={13} /><strong>Incidents</strong></div>
-            <h1>Incident history</h1>
-            <p>Review service disruptions and their resolution status.</p>
+    <div className="page">
+      <PageHeader title="Incidents" description="Opened when a check fails, closed when a later check succeeds" />
+      <div className="stack">
+        {error && <Alert onRetry={reload}>{error}</Alert>}
+        {(incidents || loading) && <Stats loading={loading} items={[
+          { label: "Ongoing", value: ongoing.length },
+          { label: "Not acknowledged", value: ongoing.filter((item) => !item.acknowledged_at).length },
+          { label: "Resolved", value: incidents?.filter((item) => item.status === "RESOLVED").length },
+          { label: "Average to resolve", value: resolved.length ? formatDuration(resolved.reduce((sum, item) => sum + Number(item.duration_minutes), 0) / resolved.length) : "-" },
+        ]} />}
+        {loading && <Panel flush><SkeletonRows count={6} /></Panel>}
+        {incidents?.length === 0 && <Panel><EmptyState icon={CheckCircle2} title="No incidents">When a check fails, the incident and its evidence appear here.</EmptyState></Panel>}
+        {incidents?.length > 0 && <div>
+          <div className="filters">
+            <input className="input search" type="search" aria-label="Search incidents" placeholder="Search endpoint or error" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
+            <select className="select" aria-label="Status" value={status} onChange={(event) => setStatus(event.target.value)}><option value="">All statuses</option><option value="ONGOING">Ongoing</option><option value="RESOLVED">Resolved</option></select>
+            <select className="select" aria-label="Severity" value={severity} onChange={(event) => { setSeverity(event.target.value); setPage(1); }}><option value="">All severities</option>{["CRITICAL", "HIGH", "MEDIUM", "LOW"].map((item) => <option key={item} value={item}>{item[0] + item.slice(1).toLowerCase()}</option>)}</select>
           </div>
-          <div className={`incident-summary${ongoingCount ? " incident-summary-active" : ""}`}><span className="status-dot" />{loading ? "Loading" : `${ongoingCount} ongoing`}</div>
-        </div>
-        {error && <div className="inline-alert" role="alert"><Icon name="incident" size={16} />{error}<button onClick={fetchIncidents}>Try again</button></div>}
-        <section className="panel wide-table">
-          <div className="panel-heading"><div><h2>All incidents</h2><p>{loading ? "Loading incident records…" : `${filteredIncidents.length} incident${filteredIncidents.length === 1 ? "" : "s"} found`}</p></div></div>
-          <div className="incident-filter-row">
-            <label className="search-control"><Icon name="search" size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search incidents…" aria-label="Search incidents" /></label>
-            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter incidents by status"><option value="ALL">All statuses</option><option value="ONGOING">Ongoing</option><option value="RESOLVED">Resolved</option></select>
-          </div>
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead><tr><th>Incident</th><th>API</th><th>Status</th><th>Started</th><th>Resolved</th><th>Duration</th><th>Error detail</th></tr></thead>
-              <tbody>
-                {loading && <tr><td colSpan="7"><div className="loading-line">Loading incidents…</div></td></tr>}
-                {!loading && filteredIncidents.map((incident) => <tr key={incident.id}>
-                  <td><strong className="table-primary-text">{incident.title || "Service incident"}</strong></td>
-                  <td><Link className="table-link" to={`/endpoint/${incident.endpoint_id}`}>{incident.endpoint_name || "Endpoint"}</Link><small className="table-subtext">{incident.endpoint_url || ""}</small></td>
-                  <td><StatusBadge status={incident.status} /></td>
-                  <td>{formatDate(incident.started_at)}</td>
-                  <td>{formatDate(incident.resolved_at)}</td>
-                  <td>{incident.duration_minutes == null ? "—" : `${incident.duration_minutes} min`}</td>
-                  <td className={incident.error_message ? "error-text" : "muted-cell"}>{incident.failure_type ? `${incident.failure_type.replaceAll("_", " ")} · ` : ""}{incident.error_message || "—"}</td>
-                </tr>)}
-                {!loading && !filteredIncidents.length && <tr><td colSpan="7"><div className="table-empty"><span className="empty-icon"><Icon name={incidents.length ? "search" : "check"} size={19} /></span><strong>{incidents.length ? "No matching incidents" : "No incidents recorded"}</strong><span>{incidents.length ? "Try another search or status filter." : "When an endpoint has an incident, it will be listed here."}</span></div></td></tr>}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </main>
-    </Navbar>
+          <Panel flush>
+            {!filtered.length ? <EmptyState icon={SearchX} title="No incidents match">Try a different search or clear the filters.</EmptyState> : (
+              <div className="table-wrap"><table className="table">
+                <thead><tr><th>Incident</th><th>Status</th><th>Severity</th><th className="right">Failed checks</th><th className="right">Duration</th><th className="right">Started</th></tr></thead>
+                <tbody>{filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE).map((incident) => (
+                  <tr key={incident.id}>
+                    <td><Link className="cell-title" to={`/incidents/${incident.id}`}>{incident.endpoint_name}</Link><span className="cell-sub truncate" title={incident.error_message || incident.title}>{incident.error_message || incident.title}</span></td>
+                    <td><StatusBadge status={incident.status} />{incident.status === "ONGOING" && incident.acknowledged_at && <span className="cell-sub">Acknowledged</span>}</td>
+                    <td><SeverityTag severity={incident.severity} /></td><td className="right">{incident.failed_checks ?? "-"}</td><td className="right nowrap">{incidentDuration(incident)}</td><td className="right nowrap"><Time value={incident.started_at} /></td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+            {pages > 1 && <div className="pager"><span>{filtered.length} incidents, page {currentPage} of {pages}</span><span>
+              <button type="button" className="icon-button" aria-label="Previous page" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={16} /></button>
+              <button type="button" className="icon-button" aria-label="Next page" disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}><ChevronRight size={16} /></button>
+            </span></div>}
+          </Panel>
+        </div>}
+      </div>
+    </div>
   );
 }
 

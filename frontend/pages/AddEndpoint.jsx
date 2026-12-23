@@ -1,165 +1,155 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import Navbar from "../components/Navbar";
-import Icon from "../components/Icon";
+import { Plus, X } from "lucide-react";
 import AuthenticationFields from "../components/AuthenticationFields";
-import API from "../services/api";
+import { Alert, PageHeader, Panel, SkeletonRows, Spinner, Switch } from "../components/ui";
+import API, { errorMessage } from "../services/api";
 
-const emptyAuth = () => ({
-  type: "NONE",
-  headerName: "x-api-key",
-  queryParamName: "api_key",
-  value: "",
-  username: "",
-  password: "",
-  headers: [{ name: "", value: "" }],
-});
+const emptyAuth = () => ({ type: "NONE", headerName: "x-api-key", queryParamName: "api_key", value: "", username: "", password: "", headers: [{ name: "", value: "" }] });
+const INTERVALS = [[60, "Every minute"], [300, "Every 5 minutes"], [600, "Every 10 minutes"], [900, "Every 15 minutes"], [1800, "Every 30 minutes"], [3600, "Every hour"]];
+const DEFAULTS = { name: "", url: "", method: "GET", category: "General", check_interval_seconds: 300, timeout_ms: 10000, latency_threshold_ms: "", request_body: "", monitoring_enabled: true };
 
-function AddEndpoint() {
+function EndpointForm({ id, initial }) {
   const navigate = useNavigate();
-  const { id } = useParams();
   const isEditing = Boolean(id);
-  const [formData, setFormData] = useState({ name: "", url: "", method: "GET", category: "General" });
-  const [auth, setAuth] = useState(emptyAuth);
-  const [savedAuthType, setSavedAuthType] = useState("NONE");
-  const [loading, setLoading] = useState(isEditing);
+  const [form, setForm] = useState(() => (initial ? {
+    ...Object.fromEntries(Object.keys(DEFAULTS).map((key) => [key, initial[key] ?? DEFAULTS[key]])),
+  } : DEFAULTS));
+  const [headers, setHeaders] = useState(() => Object.entries(initial?.request_headers || {}).map(([name, value]) => ({ name, value })));
+  const [auth, setAuth] = useState(() => (initial ? {
+    ...emptyAuth(),
+    type: initial.auth_type || "NONE",
+    headerName: initial.auth_config?.headerName || "x-api-key",
+    queryParamName: initial.auth_config?.queryParamName || "api_key",
+    headers: initial.auth_config?.headers?.map(({ name }) => ({ name, value: "" })) || [{ name: "", value: "" }],
+  } : emptyAuth()));
   const [message, setMessage] = useState("");
   const [testResult, setTestResult] = useState(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const cancelTo = isEditing ? `/endpoint/${id}` : "/endpoints";
+  const writes = ["POST", "PUT", "PATCH", "DELETE"].includes(form.method);
 
-  useEffect(() => {
-    if (!isEditing) return undefined;
-    let active = true;
-    API.get(`/endpoints/${id}`).then(({ data }) => {
-      if (!active) return;
-      setFormData({ name: data.name, url: data.url, method: data.method || "GET", category: data.category || "General" });
-      setSavedAuthType(data.auth_type || "NONE");
-      setAuth({
-        ...emptyAuth(),
-        type: data.auth_type || "NONE",
-        headerName: data.auth_config?.headerName || "x-api-key",
-        queryParamName: data.auth_config?.queryParamName || "api_key",
-        headers: data.auth_config?.headers?.map(({ name }) => ({ name, value: "" })) || [{ name: "", value: "" }],
-      });
-    }).catch((error) => {
-      if (active) setMessage(error.response?.data?.message || "Endpoint settings could not be loaded.");
-    }).finally(() => {
-      if (active) setLoading(false);
-    });
-    return () => { active = false; };
-  }, [id, isEditing]);
-
-  const handleChange = (event) => {
-    setFormData((current) => ({ ...current, [event.target.name]: event.target.value }));
-    if (event.target.name === "method") setTestResult(null);
+  const set = (key, value) => {
+    setForm((current) => ({ ...current, [key]: value }));
+    if (key === "method" || key === "url") setTestResult(null);
   };
+  const field = (key) => ({ id: `endpoint-${key}`, name: key, value: form[key], onChange: (event) => set(key, event.target.value) });
+  const updateHeader = (index, key, value) => setHeaders(headers.map((header, position) => (position === index ? { ...header, [key]: value } : header)));
 
-  const handleAuthChange = (next) => {
-    setAuth(next);
-    setTestResult(null);
-    setMessage("");
-  };
-
-  const handleTestAuthentication = async () => {
+  const testAuthentication = async () => {
     setTesting(true);
     setTestResult(null);
-    setMessage("");
     try {
-      const { data } = await API.post("/endpoints/test-auth", {
-        url: formData.url,
-        method: formData.method,
-        auth,
-        ...(isEditing ? { endpointId: Number(id) } : {}),
-      });
+      const { data } = await API.post("/endpoints/test-auth", { url: form.url, method: form.method, auth, ...(isEditing ? { endpointId: Number(id) } : {}) });
       setTestResult(data);
     } catch (error) {
-      setTestResult({
-        success: false,
-        message: error.response?.data?.message || "The authentication test could not be completed.",
-      });
+      setTestResult({ success: false, message: errorMessage(error, "The authentication test could not be completed.") });
     } finally {
       setTesting(false);
     }
   };
 
-  const handleSave = async (event) => {
+  const save = async (event) => {
     event.preventDefault();
     setMessage("");
     setSaving(true);
+    const payload = {
+      ...form,
+      check_interval_seconds: Number(form.check_interval_seconds),
+      timeout_ms: Number(form.timeout_ms),
+      latency_threshold_ms: form.latency_threshold_ms === "" ? null : Number(form.latency_threshold_ms),
+      request_headers: Object.fromEntries(headers.filter(({ name }) => name.trim()).map(({ name, value }) => [name.trim(), value])),
+      request_body: writes ? form.request_body || null : null,
+      auth,
+    };
     try {
-      if (isEditing) {
-        await API.put(`/endpoints/${id}`, { ...formData, auth });
-        navigate(`/endpoint/${id}`);
-      } else {
-        await API.post("/endpoints", { ...formData, auth });
-        navigate("/dashboard#endpoints");
-      }
+      if (isEditing) await API.put(`/endpoints/${id}`, payload);
+      else await API.post("/endpoints", payload);
+      navigate(cancelTo);
     } catch (error) {
-      console.error("Failed to save endpoint:", error.response?.status || "request error");
-      setMessage(error.response?.data?.message || "The API could not be saved. Please try again.");
-    } finally {
+      setMessage(errorMessage(error, "The endpoint could not be saved."));
       setSaving(false);
     }
   };
 
   return (
-    <Navbar title={isEditing ? "Edit API" : "Add API"}>
-      <main className="page-content">
-        <div className="page-heading">
-          <div>
-            <div className="breadcrumb"><Link to="/dashboard">Workspace</Link><Icon name="chevron" size={13} /><strong>{isEditing ? "Edit API" : "Add API"}</strong></div>
-            <h1>{isEditing ? "Update API settings" : "Connect an API"}</h1>
-            <p>{isEditing ? "Update endpoint details or authentication without removing this API." : "Add an endpoint to start tracking its availability and response time."}</p>
-          </div>
+    <form className="stack" onSubmit={save}>
+      <Panel title="Endpoint">
+        <div className="form">
+          <div className="field"><label htmlFor="endpoint-name">Name</label><input className="input" {...field("name")} placeholder="Payments API" required maxLength={100} /></div>
+          <div className="field"><label htmlFor="endpoint-category">Category</label><input className="input" {...field("category")} maxLength={100} /></div>
+          <div className="field wide"><label htmlFor="endpoint-url">URL</label><input className="input mono" type="url" {...field("url")} placeholder="https://api.example.com/health" required maxLength={500} /></div>
+          <div className="field"><label htmlFor="endpoint-method">Method</label><select className="select" {...field("method")}>{["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].map((method) => <option key={method}>{method}</option>)}</select></div>
+          {writes && <div className="wide"><Alert tone="info">Every scheduled check sends a real {form.method} request. Use an endpoint where repeating it is safe.</Alert></div>}
         </div>
-        <section className="form-layout">
-          <div className="panel form-panel">
-            <div className="form-panel-heading"><h2>Endpoint details</h2><p>Choose the URL, method, and authentication to monitor.</p></div>
-            {loading ? <div className="loading-line">Loading endpoint settings…</div> : <form className="endpoint-form" onSubmit={handleSave}>
-              <div className="form-field form-field-wide">
-                <label htmlFor="endpoint-name">API name</label>
-                <input id="endpoint-name" type="text" name="name" placeholder="e.g. Payments API" value={formData.name} onChange={handleChange} required maxLength={100} />
-                <span className="form-hint">A name your team will recognize.</span>
+      </Panel>
+      <Panel title="Authentication">
+        <div className="form">
+          <AuthenticationFields auth={auth} onChange={(next) => { setAuth(next); setTestResult(null); }} savedType={initial?.auth_type || "NONE"} />
+          {auth.type !== "NONE" && (
+            <div className="field wide">
+              <div><button type="button" className="button" onClick={testAuthentication} disabled={testing || saving || !form.url}>{testing && <Spinner />}{testing ? "Testing" : "Test authentication"}</button></div>
+              <span className="hint">Sends one request over HTTPS. A 2xx response confirms this request, not every permission.</span>
+            </div>
+          )}
+          {testResult && <div className="wide"><Alert tone={testResult.success ? "good" : "error"}>{testResult.message}{testResult.statusCode ? ` (HTTP ${testResult.statusCode})` : ""}{testResult.advisory ? ` ${testResult.advisory}` : ""}</Alert></div>}
+        </div>
+      </Panel>
+      <Panel title="Monitoring">
+        <div className="form">
+          <div className="field"><label htmlFor="endpoint-check_interval_seconds">Check interval</label><select className="select" {...field("check_interval_seconds")}>{INTERVALS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}</select></div>
+          <div className="field"><label htmlFor="endpoint-timeout_ms">Timeout (ms)</label><input className="input" type="number" min={1000} max={30000} step={1} required {...field("timeout_ms")} /></div>
+          <div className="field"><label htmlFor="endpoint-latency_threshold_ms">Slow response limit (ms)</label><input className="input" type="number" min={1} max={30000} placeholder="None" {...field("latency_threshold_ms")} /><span className="hint">Optional. Slower responses are flagged as unusual.</span></div>
+          <div className="field"><span className="field-label">Scheduled checks</span><span className="actions" style={{ height: 34 }}><Switch label="Scheduled checks" checked={form.monitoring_enabled} onChange={(next) => set("monitoring_enabled", next)} />{form.monitoring_enabled ? "On" : "Paused"}</span></div>
+        </div>
+      </Panel>
+      <Panel title="Request settings" description="Optional">
+        <div className="form">
+          <div className="field wide">
+            <span className="field-label">Headers</span>
+            {headers.map((header, index) => (
+              <div className="input-group" key={index}>
+                <input className="input mono" aria-label={`Header ${index + 1} name`} placeholder="Accept" value={header.name} onChange={(event) => updateHeader(index, "name", event.target.value)} />
+                <input className="input mono" aria-label={`Header ${index + 1} value`} placeholder="application/json" value={header.value} onChange={(event) => updateHeader(index, "value", event.target.value)} />
+                <button type="button" className="icon-button" aria-label={`Remove header ${index + 1}`} onClick={() => setHeaders(headers.filter((_, position) => position !== index))}><X size={16} /></button>
               </div>
-              <div className="form-field form-field-wide">
-                <label htmlFor="endpoint-url">Endpoint URL</label>
-                <input id="endpoint-url" type="url" name="url" placeholder="https://api.example.com/health" value={formData.url} onChange={handleChange} onBlur={() => setTestResult(null)} required maxLength={500} />
-              </div>
-              <div className="form-field">
-                <label htmlFor="endpoint-method">HTTP method</label>
-                <select id="endpoint-method" name="method" value={formData.method} onChange={handleChange}>
-                  <option value="GET">GET</option><option value="HEAD">HEAD</option><option value="POST">POST</option><option value="PUT">PUT</option><option value="PATCH">PATCH</option><option value="DELETE">DELETE</option>
-                </select>
-              </div>
-              <div className="form-field">
-                <label htmlFor="endpoint-category">Category</label>
-                <input id="endpoint-category" type="text" name="category" placeholder="General" value={formData.category} onChange={handleChange} maxLength={100} />
-              </div>
-
-              <AuthenticationFields auth={auth} onChange={handleAuthChange} savedType={savedAuthType} />
-              {auth.type !== "NONE" && <div className="auth-test-row">
-                <p className="form-hint">Authentication tests use HTTPS only. Only a 2xx response confirms this request; it does not prove every permission or scope is valid.</p>
-                <button className="button button-secondary" type="button" onClick={handleTestAuthentication} disabled={testing || saving || !formData.url}>
-                  <Icon name="activity" size={14} />{testing ? "Testing…" : "Test authentication"}
-                </button>
-              </div>}
-              {testResult && <p className={`form-alert ${testResult.success ? "form-alert-success" : ""}`} role={testResult.success ? "status" : "alert"}>
-                {testResult.message}
-                {testResult.statusCode ? ` (HTTP ${testResult.statusCode})` : ""}
-                {testResult.advisory && <span className="form-hint auth-advisory">{testResult.advisory}</span>}
-              </p>}
-              {message && <p className="form-alert" role="alert">{message}</p>}
-              <div className="form-actions">
-                <Link to={isEditing ? `/endpoint/${id}` : "/dashboard#endpoints"} className="button button-secondary">Cancel</Link>
-                <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Saving…" : isEditing ? "Save changes" : <><Icon name="plus" size={15} /> Add endpoint</>}</button>
-              </div>
-            </form>}
-            <div className="form-meta"><span>HTTP checks</span><span>Encrypted credentials</span><span>Response time history</span></div>
+            ))}
+            <div><button type="button" className="button button-small" onClick={() => setHeaders([...headers, { name: "", value: "" }])}><Plus size={14} aria-hidden />Add header</button></div>
+            <span className="hint">These are stored as plain text. Put tokens and keys under Authentication.</span>
           </div>
-        </section>
-      </main>
-    </Navbar>
+          {writes && <div className="field wide"><label htmlFor="endpoint-request_body">Request body</label><textarea className="textarea mono" spellCheck={false} maxLength={10000} {...field("request_body")} /></div>}
+        </div>
+      </Panel>
+      {message && <Alert>{message}</Alert>}
+      <div className="dialog-actions">
+        <Link className="button" to={cancelTo}>Cancel</Link>
+        <button type="submit" className="button button-primary" disabled={saving}>{saving && <Spinner />}{isEditing ? "Save changes" : "Add endpoint"}</button>
+      </div>
+    </form>
+  );
+}
+
+function AddEndpoint() {
+  const { id } = useParams();
+  const [state, setState] = useState({ endpoint: null, error: "" });
+  // Loaded once, not polled, so a refresh can never overwrite what is being typed.
+  useEffect(() => {
+    if (!id) return undefined;
+    let active = true;
+    API.get(`/endpoints/${id}`)
+      .then(({ data }) => { if (active) setState({ endpoint: data, error: "" }); })
+      .catch((error) => { if (active) setState({ endpoint: null, error: errorMessage(error) }); });
+    return () => { active = false; };
+  }, [id]);
+
+  return (
+    <div className="page page-narrow">
+      <PageHeader title={id ? "Edit endpoint" : "Add endpoint"} back={id ? { to: `/endpoint/${id}`, label: state.endpoint?.name || "Endpoint" } : { to: "/endpoints", label: "API Endpoints" }} />
+      {state.error && <Alert>{state.error}</Alert>}
+      {id && !state.endpoint && !state.error && <Panel flush><SkeletonRows count={6} /></Panel>}
+      {(!id || state.endpoint) && <EndpointForm key={id || "new"} id={id} initial={state.endpoint} />}
+    </div>
   );
 }
 
